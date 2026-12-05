@@ -1,0 +1,89 @@
+import io
+import unittest
+
+import mido
+import numpy as np
+
+from alignment import RATE
+from review_audio import MIDI_LENGTHS, PPQ, _warp, midi_bytes, standard_midi
+
+
+class ReviewAudioTests(unittest.TestCase):
+    def test_midi_keeps_backing_zero_and_grid(self):
+        # 参考拍在 0.2 秒，第一音是该拍之前的弱起。第二音带有少许时间抖动。
+        data = {"duration":2., "notes": [
+            {"phrase":1, "pitch":60, "backing_pitch":65, "start":.077, "end":.14},
+            {"phrase":1, "pitch":62, "backing_pitch":67, "start":.711, "end":1.2},
+        ]}
+        midi = mido.MidiFile(file=io.BytesIO(midi_bytes(data, 120, .7)))
+        self.assertEqual(midi.ticks_per_beat, PPQ)
+        self.assertEqual([(m.time, m.tempo) for m in midi.tracks[0] if m.type=="set_tempo"],
+                         [(0, 20000), (PPQ-3*120, 500000)])
+        elapsed = 0.
+        events = []
+        for event in midi:
+            elapsed += event.time
+            if event.type in {"note_on", "note_off"}:
+                events.append((event.note, elapsed))
+        for (pitch, actual), (expected_pitch, expected) in zip(events, [(65,.075),(65,.575),(67,.7),(67,1.2)]):
+            self.assertEqual(pitch, expected_pitch)
+            self.assertAlmostEqual(actual, expected, delta=.0006)
+        self.assertEqual(len(events), 4)
+
+    def test_standard_midi_prefers_inter_onset_length_but_keeps_rests_and_phrase_end(self):
+        # 第一音人声提早收音，第二音之后有明确休止，最后一音按长音收拢。
+        data = {"duration":4., "notes": [
+            {"phrase":1, "pitch":60, "start":.501, "end":.61},
+            {"phrase":1, "pitch":61, "start":.751, "end":.87},
+            {"phrase":1, "pitch":62, "start":2.122, "end":2.24},
+            {"phrase":1, "pitch":65, "start":2.25, "end":3.06},
+        ]}
+        plan = standard_midi(data,120,0.)["events"]
+        self.assertEqual([e["start"] for e in plan],[.5,.75,2.125,2.25])
+        self.assertEqual([e["beats"] for e in plan],[.5,.25,.25,1.5])
+        self.assertTrue(all(n["length"] in MIDI_LENGTHS for n in plan))
+
+    def test_grid_keeps_same_cell_attacks_in_order(self):
+        data = {"duration":1., "notes":[
+            {"phrase":1,"pitch":p,"start":t,"end":t+.01}
+            for p,t in [(60,.25),(61,.27),(62,.28)]
+        ]}
+        plan = standard_midi(data,120,0.)["events"]
+        self.assertEqual([n["grid"] for n in plan],[3,4,5])
+        self.assertTrue(all(a["end"] <= b["start"] for a,b in zip(plan,plan[1:])))
+
+    def test_warp_aligns_duration_without_transposing(self):
+        phase = np.arange(3*RATE) / RATE
+        tone = np.sin(2*np.pi*440*phase).astype(np.float32)*.5
+        start, audio = _warp(tone, np.array([0.,1.,3.]), np.array([.25,1.55,3.55]))
+        self.assertEqual(start,.25)
+        self.assertEqual(len(audio),int(3.30*RATE))
+        middle = audio[RATE//2:RATE]
+        peak = np.argmax(abs(np.fft.rfft(middle*np.hanning(len(middle)))))
+        self.assertAlmostEqual(peak*RATE/len(middle),440,delta=4)
+
+
+    def test_repeated_notes_get_a_gap(self):
+        # 连续两个同音：前一个音尾留缝，试听和导出都能听出重新起音，记谱时值不变。
+        data = {"duration": 2., "beat_seconds": .5, "rhythm_zero": 0., "meter": 4., "beat_phase": 0.,
+                "notes": [
+                    {"pitch": 60, "start": 0., "end": .125, "phrase": 1, "beat_start": 0., "beats": .25},
+                    {"pitch": 60, "start": .125, "end": .5, "phrase": 1, "beat_start": .25, "beats": .5},
+                ]}
+        plan = standard_midi(data, 120, 0.)
+        first, second = plan["events"]
+        self.assertLess(first["end"], second["start"])
+        self.assertAlmostEqual(second["start"]-first["end"], .025, places=3)
+        self.assertEqual(first["beats"], .25)
+        midi = mido.MidiFile(file=io.BytesIO(midi_bytes(data, 120, 0.)))
+        onsets = []
+        elapsed = 0
+        for event in midi.tracks[1]:
+            elapsed += event.time
+            onsets.append(elapsed)
+        self.assertGreater(len(onsets), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

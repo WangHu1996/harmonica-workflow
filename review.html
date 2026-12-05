@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>口琴谱校准</title>
+<style>
+:root{font-family:"Instrument Sans","Microsoft YaHei",sans-serif;color:#243141;background:#f4f3ee;accent-color:#244f63}
+*{box-sizing:border-box}body{max-width:1120px;margin:auto;padding:30px 22px 65px}
+h1{font-size:1.7rem;margin:0 0 6px}h2{font-size:1rem;margin:0 0 10px}
+header{margin-bottom:18px}section{background:#fff;border:1px solid #d6ddd9;border-radius:10px;padding:14px 17px;margin:11px 0}
+select,input,button{font:inherit;padding:.42em .58em;border-radius:6px;border:1px solid #b7c5c7;background:white;color:inherit}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid #37748d}
+.strong{background:#244f63;color:#fff;border-color:#244f63}.bar{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:7px 0}
+.editor{margin-top:8px;padding-top:8px;border-top:1px solid #d6ddd9}
+.mixer{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:9px 0}
+.mixer label{display:grid;grid-template-columns:1fr auto;gap:2px 6px;padding:4px 8px;background:#f3f6f6;border-radius:6px}
+.mixer input{grid-column:1 / -1;width:100%}.mixer output{font-variant-numeric:tabular-nums}
+.notes button{min-width:2.4em;font-weight:650;font-size:1.12em}.notes button[aria-pressed=true]{outline:2px solid #244f63}
+.notes button.weak{background:#fff0c7}.notes button.sounding{background:#f5d46b}
+.muted{color:#4b5e6a;font-size:.91rem}.clock{font-variant-numeric:tabular-nums;min-width:80px}.wide{flex:1;min-width:110px}
+input[type=number]{width:6.4em}input[type=range]{padding:0}input[type=checkbox]{vertical-align:middle}
+#timeline{display:block;width:100%;height:172px;background:#f3f6f6;border-radius:6px;cursor:crosshair;touch-action:none}
+.zoombar{gap:14px;color:#334c58}.zoomgroup{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.zoombar button{min-width:2.2em;font-weight:700}.zoombar output{display:inline-block;min-width:3.4em;text-align:center;font-variant-numeric:tabular-nums}
+#status{min-height:1.6em;font-weight:600}details{margin-top:8px}summary{cursor:pointer;color:#36596b}p{margin:8px 0;line-height:1.5}
+fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{display:none}
+@media(max-width:650px){.mixer{grid-template-columns:repeat(2,minmax(0,1fr))}body{padding:18px 12px}}
+</style>
+<header><h1>口琴谱校准</h1><div id="meta" class="muted">正在读取音轨…</div></header>
+<fieldset id="workspace" disabled>
+<section aria-label="试听">
+  <div class="bar">
+    <button id="play" class="strong">播放</button><button id="listen">试听本句</button><button id="single">试听此音</button>
+    <label>音轨 <select id="track"><option value="original">原曲</option><option value="backing">伴奏</option><option value="off">仅 MIDI</option></select></label>
+    <label><input id="synth" type="checkbox"> 叠听 MIDI</label><label><input id="click" type="checkbox"> 节拍器</label>
+    <label>速度 <select id="speed"><option>1</option><option>0.75</option><option>0.5</option></select> 倍</label>
+    <label><input id="follow" type="checkbox" checked> 随动</label>
+  </div>
+  <div class="mixer muted" role="group" aria-label="独立音量">
+    <label>原曲 <output for="volume-original" id="level-original">65%</output><input id="volume-original" type="range" min="0" max="150" value="65"></label>
+    <label>伴奏 <output for="volume-backing" id="level-backing">65%</output><input id="volume-backing" type="range" min="0" max="150" value="65"></label>
+    <label>MIDI <output for="volume-midi" id="level-midi">120%</output><input id="volume-midi" type="range" min="0" max="150" value="120"></label>
+    <label>节拍器 <output for="volume-click" id="level-click">75%</output><input id="volume-click" type="range" min="0" max="150" value="75"></label>
+  </div>
+  <div class="bar"><input id="seek" class="wide" aria-label="成片音轨位置" type="range" step=".001"><output id="position" class="clock"></output></div>
+  <canvas id="timeline" tabindex="0" aria-label="本句波形、拍点及音符。点击定位，按住音块拖动改位置，拖右边缘改时值。"></canvas>
+  <div class="bar zoombar" aria-label="缩放">
+    <span class="zoomgroup">时间轴 <button type="button" id="zoomOut" title="缩小（Ctrl+滚轮）">−</button><output id="zoomLabel">1.0×</output><button type="button" id="zoomIn" title="放大（Ctrl+滚轮）">+</button></span>
+    <span class="zoomgroup">纵向 <button type="button" id="heightOut" title="变矮（Shift+滚轮）">−</button><output id="heightLabel">100%</output><button type="button" id="heightIn" title="变高（Shift+滚轮）">+</button></span>
+    <span class="zoomgroup">平移 <button type="button" id="panLeft" title="向左看（Alt+滚轮）">◀</button><button type="button" id="wrapRow" title="回到当前乐句">回到本句</button><button type="button" id="panRight" title="向右看（Alt+滚轮）">▶</button></span>
+    <span class="muted">拖音块中间改位置，拖右边缘改时值；Shift/Ctrl 点选或 Ctrl 拖框多选，Ctrl+C/V 复制粘贴，Delete 删除。</span>
+  </div>
+  <div class="editor" aria-label="乐句与音符">
+  <div class="bar"><label>乐句 <select id="phrase"></select></label><button id="nextWeak">下一个待听音</button><span id="pending" class="muted"></span></div>
+  <div id="notes" class="bar notes"></div><div id="current" class="muted"></div>
+    <div class="bar"><label>起音拍位 <input id="beatStart" type="number" step="any"></label>
+    <label>时值（拍） <input id="beatLength" type="number" min="0" step="any"></label>
+    <button id="applyBeats">采用拍位与时值</button></div>
+    <div class="bar"><button id="shiftLeft">早一格</button><button id="shiftRight">晚一格</button>
+    <button id="confirm">此音已核对</button><button id="confirmRow">本句已核对</button>
+    <button id="deleteSel" title="删除选中的音（Shift/Ctrl 点选多个）">删除所选</button>
+    <button id="duplicateSel" title="把选中的音复制到本句后面（需要后面有空拍）">复制所选到后面</button></div>
+    <details><summary>按秒调整</summary>
+    <div class="bar"><label>起音（秒） <input id="start" type="number" min="0" step=".001"></label>
+    <label>收音（秒） <input id="end" type="number" min="0" step=".001"></label>
+    <button id="setStart">取起音</button><button id="setEnd">取收音</button></div>
+    <button id="apply">采用起止</button></details>
+    <details><summary>连续打点</summary>
+    <p class="muted">选中起始音并定位到它前面，开始播放后，每听到一个起音按 <kbd>T</kbd>。</p>
+    <div class="bar"><button id="arm">开始打点</button><button id="tap" disabled>打点 T</button><button id="finish" disabled>采用已打的点</button><button id="cancel" disabled>取消</button></div>
+    </details>
+  </div>
+  <div class="bar"><button id="save" class="strong" disabled>保存校时</button><button id="midi">下载标准节奏 MIDI</button><button id="undo" disabled>撤销</button></div>
+  <p id="status" role="status"></p>
+</section>
+<section aria-label="节拍与对齐">
+  <h2>节拍网格</h2>
+  <div class="bar"><label>速度 <input id="bpm" type="number" min="20" max="400" step=".01"> BPM</label>
+  <label>参考拍（秒） <input id="phase" type="number" min="0" step=".001"></label><button id="setPhase">把播放位置设为拍点</button></div>
+  <div class="bar"><label>校时吸附 <select id="snap"><option value="4">每拍四格 · 十六分音</option><option value="2">每拍两格 · 八分音</option><option value="3">每拍三格 · 三连音</option><option value="1">整拍</option><option value="8">每拍八格 · 三十二分音</option><option value="0">自由时间</option></select></label>
+  <button id="quantize">本句起止吸附</button></div>
+  <details id="trackAlignment">
+    <summary id="alignmentStatus">音轨对齐</summary>
+    <div class="bar"><label>原曲微调（秒） <input id="adjustment" type="number" step=".01" value="0"></label>
+      <button type="button" id="earlier">早 0.01 秒</button><button type="button" id="later">晚 0.01 秒</button><button type="button" id="resetOffset">恢复自动对齐</button></div>
+    <p class="muted">切换原曲和伴奏，听同一拍上的鼓点。正值让原曲在成片时间轴上更晚播放。</p>
+  </details>
+</section>
+</fieldset>
+<script src="/review.js" defer></script>
+</html>
+
