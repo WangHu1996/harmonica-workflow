@@ -1,4 +1,5 @@
 """Align a pitch sequence without assuming written durations or a beat grid."""
+import re
 import subprocess
 
 import numpy as np
@@ -16,9 +17,12 @@ TOP = 96
 def read_compact(path):
     """Keep the printed grouping and accidentals, including octave brackets."""
     notes = []
+    # 谱首的调号（1=C、1=#C、1 = bB 等）不是音符，先整段剔除再逐字解析。
+    text = path.read_text(encoding="utf-8-sig")
+    text = re.sub(r"1\s*[=＝]\s*[#♯b♭]?\s*[A-Ga-g][0-9]?", " ", text)
     # 括号栈保存配对符号与八度偏移。(67) 两个音都降八度；写在某个数字前的升降号只作用一次。
     brackets = {"(": (")", -1), "（": ("）", -1), "[": ("]", 1), "【": ("】", 1)}
-    for line_no, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+    for line_no, line in enumerate(text.splitlines(), 1):
         current, stack, prefix, accidental = [], [], "", ""
         spaces = 0
         for c in line.strip():

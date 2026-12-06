@@ -2,9 +2,14 @@
 setlocal
 if not defined FFMPEG if exist "%~dp0ffmpeg.exe" set "FFMPEG=%~dp0ffmpeg.exe"
 if not defined FFMPEG if exist "%~dp0.venv\ffmpeg-path.txt" set /p FFMPEG=<"%~dp0.venv\ffmpeg-path.txt"
-if exist "%~dp0.venv\Scripts\python.exe" (
-    "%~dp0.venv\Scripts\python.exe" "%~dp0harmonica.py" %*
-) else (
-    python "%~dp0harmonica.py" %*
+set "PY=%~dp0.venv\Scripts\python.exe"
+set "PYW=%~dp0.venv\Scripts\pythonw.exe"
+if not exist "%PY%" set "PY=python"
+if not exist "%PYW%" set "PYW=pythonw"
+rem With arguments run the CLI in this console; without, start the Tk window via pythonw.
+if not "%~1"=="" (
+    "%PY%" "%~dp0harmonica.py" %*
+    exit /b %errorlevel%
 )
-exit /b %errorlevel%
+start "" "%PYW%" "%~dp0harmonica.py"
+exit /b 0

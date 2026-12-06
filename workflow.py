@@ -16,12 +16,26 @@ from subtitles import make_ass, video
 LAYOUT = dict(placement="center", font_size=60, y=873, row_gap=103, accidental_scale=.65, note_advance=.88)
 AUDIO = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff"}
 IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+VIDEOS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
+# 自己吹的录音只当音轨用，不参与“原曲/伴奏”的自动识别。
+TAKE_TAGS = ("录音", "record", "take", "演奏")
 BACKGROUND_TAGS = ("封面", "背景", "cover", "background", "壁纸", "wallpaper")
 SCORE_IMAGE_TAGS = ("谱", "tab", "score", "简谱", "吉他", "五线")
 TAKE_TAGS = ("录音", "口琴", "harmonica", "take", "演奏")
 
 
 # 向主程序注册 auto 和 review；生成工程与人工校时可以分两次运行。
+def _slug(name):
+    # 歌名会进文件名：去掉 Windows 不允许的字符，空名回退到“未命名”。
+    text = "".join(c for c in str(name) if c not in '\\/:*?"<>|').strip()
+    return text or "未命名"
+
+
+def _progress(percent, text=""):
+    # 桌面窗口按行读取这段进度；命令行里也保留可读的日志。
+    print(f"PROGRESS {int(percent)} {text}".rstrip(), flush=True)
+
+
 def register(commands):
     auto = commands.add_parser("auto", help="song folder -> timed compact score and video, offline")
     auto.add_argument("folder", type=Path)
@@ -30,6 +44,12 @@ def register(commands):
         auto.add_argument("--" + key, type=Path, help="input path, relative to song folder or absolute")
     auto.add_argument("--no-quantize", action="store_true", help="keep raw audio timing instead of snapping to the beat grid")
     auto.add_argument("--no-video", action="store_true", help="export timing, ASS and MIDI only")
+    auto.add_argument("--background-video", type=Path, help="looping video used as the background")
+    auto.add_argument("--alpha", action="store_true", help="also export score_alpha.mov (ProRes 4444 + alpha)")
+    auto.add_argument("--alpha-preview", action="store_true", help="also export score_alpha.webm (VP9 + alpha)")
+    auto.add_argument("--alpha-png", action="store_true", help="also export a PNG sequence with alpha")
+    auto.add_argument("--record", type=Path, help="recording used as the audio for the recording video")
+    auto.add_argument("--title", help="song name used in output file names (default: folder name)")
     auto.add_argument("--reanalyze", action="store_true", help="recompute an automatic project without manual edits")
     auto.add_argument("--bpm", type=float, help="override detected count-in tempo")
     auto.add_argument("--source-shift", type=int, help="override detected score-to-recording shift in semitones")
@@ -60,6 +80,9 @@ def _assets(args):
         return [p for p in files if p.suffix.lower() in extensions]
     score = explicit(args.score) if args.score else _one(matches({".txt"}), "score")
     audio = matches(AUDIO)
+    takes = [p for p in audio if any(t in p.stem.lower() for t in TAKE_TAGS)]
+    if takes and len(takes) < len(audio):
+        audio = [p for p in audio if p not in takes]
     backing = explicit(args.backing) if args.backing else None
     original = explicit(args.original) if args.original else None
     # 显式路径优先，其次用文件名标记识别伴奏，最后才在剩余音频中找原曲。
@@ -76,6 +99,9 @@ def _assets(args):
         remaining = [p for p in audio if p != original]
         if remaining:
             raise ValueError("Multiple recordings: specify --original and --backing, or just --original to use it alone.")
+    video_bg = explicit(args.background_video) if getattr(args, "background_video", None) else None
+    if video_bg is not None:
+        return score, original, backing or original, video_bg
     images = matches(IMAGES)
     # 曲谱扫描件常和背景图放在一起；优先名字带「封面/背景」的图，并排除文件名含「谱」的谱面扫描。
     named = [p for p in images if any(tag in p.stem.lower() for tag in BACKGROUND_TAGS)]
@@ -145,6 +171,7 @@ def project_lock(directory):
 def run(args):
     args.quantize = not getattr(args, "no_quantize", False)
     inputs = _assets(args)
+    _progress(5, '已找到素材')
     if args.bpm is not None and (not math.isfinite(args.bpm) or args.bpm <= 0):
         raise ValueError("BPM must be positive.")
     out = (args.out or args.folder / "自动出谱").resolve()
@@ -155,6 +182,7 @@ def run(args):
 
 
 def _generate(args, inputs, out):
+    title = _slug(getattr(args, "title", None) or args.folder.name)
     score, original, backing, background = inputs
     hashes = {p: _fingerprint(p) for p in {score, original, backing, background} if p is not None}
     # 签名按谱、原曲、成片音轨、背景的固定顺序记录内容指纹，还记录 BPM 与移调覆盖值。
@@ -185,11 +213,13 @@ def _generate(args, inputs, out):
         args.same_timeline, args.backing_shift = original == backing, "auto"
         args.source_shift = "auto" if args.source_shift is None else str(args.source_shift)
         print("Estimating tempo, register and note times locally...", flush=True)
+        _progress(10, '正在分析音频')
         try:
             data = align_recordings(args, {}, automatic=True)
         except (ImportError, FileNotFoundError) as exc:
             raise ValueError(f"Check the local automatic-mode dependencies in README.md: {exc}") from exc
-        data.update(auto_inputs=signature, layout=LAYOUT.copy())
+        _progress(70, '逐音时间已算好')
+        data.update(auto_inputs=signature, layout=LAYOUT.copy(), title=title)
         # 只补足首音前缺少的倒数时间。如果音频前奏已经有三拍，新增静音为零。
         data["intro_seconds"] = max(0., round(3*data["beat_seconds"] - data["notes"][0]["start"], 2))
     assets = {"backing": backing, "original": original}
@@ -207,6 +237,8 @@ def _generate(args, inputs, out):
     lead = max(2.4, 3*data["beat_seconds"])
     ass = out / "score.ass"
     body = make_ass(data, lead, 160)
+    _progress(78, '字幕已生成')
+    data["title"] = title
     if not reuse or moved:
         write_json(doc, data)
     ass.write_text(body, encoding="utf-8-sig")
@@ -215,9 +247,44 @@ def _generate(args, inputs, out):
     (out / "melody.mid").write_bytes(midi_bytes(data, 60/data["beat_seconds"], data.get("beat_phase", 0.)))
     print(f"BPM {60/data['beat_seconds']:.2f}, source shift {data['source_shift']:+d}, "
           f"{len(data['review_notes'])}/{len(data['notes'])} notes flagged.\n{doc}", flush=True)
+    _progress(84, 'MIDI 已导出')
     print(out / "melody.mid", flush=True)
+    intro = data.get("intro_seconds", 0)
+    if getattr(args, "alpha", False) or getattr(args, "alpha_preview", False) or getattr(args, "alpha_png", False):
+        _progress(86, '正在导出字幕通道视频')
+        if args.alpha:
+            master = out / f"{title} 透明通道.mov"
+            video(ass, None, master, data["duration"], intro=intro, alpha=True)
+            print(master, flush=True)
+        if args.alpha_preview:
+            preview = out / f"{title} 透明通道.webm"
+            video(ass, None, preview, data["duration"], intro=intro, preview=True)
+            print(preview, flush=True)
+        if getattr(args, "alpha_png", False):
+            folder = out / f"{title} PNG序列"
+            video(ass, None, folder, data["duration"], intro=intro, png=True)
+            print(folder, flush=True)
+    record = getattr(args, "record", None)
+    if record is not None:
+        record = record if record.is_absolute() else (args.folder / record)
+        record = record.resolve()
+        if not record.is_file():
+            raise ValueError(f"录音文件不存在：{record}")
+        clip = out / f"{title} 录音视频.mp4"
+        _progress(88, '正在压制录音视频')
+        is_video_bg = background is not None and background.suffix.lower() in VIDEOS
+        video(ass, record, clip, data["duration"],
+              None if is_video_bg else background, intro,
+              background_video=background if is_video_bg else None)
+        print(clip, flush=True)
     if not args.no_video:
-        video(ass, backing, ass.with_suffix(".mp4"), data["duration"], background, data["intro_seconds"])
-        print(ass.with_suffix(".mp4"), flush=True)
+        _progress(90, '正在压制视频')
+        is_video = background is not None and background.suffix.lower() in VIDEOS
+        clip = out / f"{title} 伴奏视频.mp4"
+        video(ass, backing, clip, data["duration"],
+              None if is_video else background, intro,
+              background_video=background if is_video else None)
+        print(clip, flush=True)
+    _progress(100, '完成')
 
 

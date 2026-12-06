@@ -17,6 +17,8 @@ let marquee = null;
 let position = 0, playback = null, session = null, busy = false;
 let playRequest = 0;
 let midiCache = null;
+let structureVersion = 0;
+let redoStack = [];
 let drag = null;
 let zoomX = 1, zoomY = 1;
 // 自由视图：平移后固定一个时间窗，不再跟着当前乐句；选句或「回到本句」时清空。
@@ -63,7 +65,7 @@ function setupMixer(levels) {
 }
 
 function midiEvents() {
-  const payload = {revision, changes:changes(), grid};
+  const payload = {revision, changes:changes(), grid, v:structureVersion};
   const key = JSON.stringify(payload);
   if (midiCache?.key === key) return midiCache.promise;
   const entry = {key, events:null};
@@ -79,6 +81,11 @@ function midiEvents() {
     throw error;
   });
   return entry.promise;
+}
+
+// 增删音后让 MIDI 预览跟着重算，不用再点一次才刷新。
+function refreshMidi() {
+  midiEvents().then(() => { showMidiLength(); draw(); }).catch(() => {});
 }
 
 function showMidiLength() {
@@ -242,11 +249,14 @@ function deletePicked() {
   reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
   picked.clear();
   structureDirty = true;
+  structureVersion += 1;
+  redoStack.length = 0;
   rebuildRanges();
   row = Math.min(row, ranges.length-1);
   selected = ranges[row][0];
   history.push(before);
   renderRow(); renderControls(); draw();
+  refreshMidi();
   message(`已删除 ${gone.size} 个音，点「保存校时」生效。`);
 }
 
@@ -279,12 +289,92 @@ function duplicatePicked() {
   reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
   picked = new Set(copies.map((_, k) => last+1+k));
   structureDirty = true;
+  structureVersion += 1;
+  redoStack.length = 0;
   rebuildRanges();
   row = rowOf[last+1];
   selected = last+1;
   history.push(before);
   renderRow(); renderControls(); draw();
+  refreshMidi();
   message(`已复制 ${copies.length} 个音到后面，点「保存校时」生效。`);
+}
+
+// 把 MIDI 音高写回简谱文本：级数 + 升降号 + 八度括号（成对出现，供解析器配对）。
+function relabel(pitch) {
+  const names = [0, 2, 4, 5, 7, 9, 11];
+  const pc = ((pitch % 12) + 12) % 12;
+  let best = {d: 0, acc: 0, cost: 99};
+  for (let d = 0; d < 7; d++) for (const acc of (0, -1, 1)) {
+    const diff = Math.abs((((names[d] + acc) % 12) + 12) % 12 - pc);
+    const cost = Math.min(diff, 12 - diff);
+    if (cost < best.cost) best = {d, acc, cost};
+  }
+  const octave = Math.floor((pitch - 60 - names[best.d] - best.acc) / 12);
+  const low = Math.max(0, -octave), high = Math.max(0, octave);
+  const accidental = best.acc < 0 ? 'b' : best.acc > 0 ? '#' : '';
+  return '('.repeat(low) + '['.repeat(high) + accidental + (best.d + 1) +
+         ']'.repeat(high) + ')'.repeat(low);
+}
+
+// 升降半音或八度：作用于选中的音（没选就当前音）。
+function transpose(semitones) {
+  const ids = pickedIndices();
+  if (!ids.length) return;
+  edit(() => ids.forEach(i => {
+    const note = data.notes[i];
+    const pitch = clamp(note.pitch + semitones, 0, 127);
+    note.pitch = pitch;
+    note.label = relabel(pitch);
+  }));
+  refreshMidi();
+}
+
+// 在播放头处插入一个指定音高的音；时值取「时值」输入框，找不到就按半拍。
+function insertNote() {
+  if (session || busy) return;
+  const raw = el('newPitch').value.trim();
+  if (!/[1-7]/.test(raw)) { message('请输入音高，例如 5、#4、(6 或 [1。'); return; }
+  const digit = Number(raw.match(/[1-7]/)[0]);
+  let octave = 0;
+  for (const c of raw) {
+    if ('(（'.includes(c)) octave -= 1;
+    else if ('[【'.includes(c)) octave += 1;
+  }
+  const alter = /[#♯]/.test(raw) ? 1 : /[b♭]/.test(raw) ? -1 : 0;
+  const pitch = 60 + (0, 2, 4, 5, 7, 9, 11)[digit - 1] + alter + 12 * octave;
+  const beatSeconds = 60 / grid.bpm;
+  const start = round(clamp(position, 0, data.duration));
+  const beats = Number(el('beatLength').value) || .5;
+  const end = round(start + Math.max(beatSeconds * .125, beats * beatSeconds));
+  if (end > data.duration) { message('插入位置太靠后，超出了音频长度。'); return; }
+  const clash = data.notes.some(n => start < n.end - 1e-6 && end > n.start + 1e-6);
+  if (clash) { message('这里已有音符，先把播放头移到空拍处再插入。'); return; }
+  const cut = data.notes.findIndex(n => n.start > start);
+  const at = cut < 0 ? data.notes.length : cut;
+  const phrase = data.notes[at-1]?.phrase ?? data.notes[at]?.phrase ?? 1;
+  const before = capture();
+  const note = {pitch, label: raw, start, end, phrase,
+                source_line: data.notes[at-1]?.source_line ?? data.notes[at]?.source_line ?? 1};
+  if (data.rhythm_zero !== undefined) {
+    note.beat_start = round((start - Number(data.rhythm_zero)) / beatSeconds);
+    note.beats = round((end - start) / beatSeconds);
+  }
+  data.notes.splice(at, 0, note);
+  const map = new Map();
+  data.notes.forEach((_, i) => map.set(i < at ? i+1 : i, i+1));
+  reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
+  picked = new Set([at]);
+  selected = at;
+  structureDirty = true;
+  structureVersion += 1;
+  redoStack.length = 0;
+  rebuildRanges();
+  row = rowOf[at];
+  history.push(before);
+  renderRow(); renderControls(); draw();
+  refreshMidi();
+  message(`已在 ${start.toFixed(2)} 秒插入 ${noteLabel(note)}，点「保存校时」生效。`);
 }
 
 // 剪贴板：保存选中音的相对起音与时长，粘贴时整体平移到播放头。
@@ -303,17 +393,25 @@ function copySelection() {
 function pasteClipboard() {
   if (!clipboard || !clipboard.notes.length) { message('剪贴板还是空的。'); return; }
   const at = round(clamp(position, 0, data.duration));
+  const index = data.notes.findIndex(n => n.start > at);
+  const cut = index < 0 ? data.notes.length : index;
+  // 落在某一句内部时沿用这一句的编号；只有两句之间的空档才开新句。
+  const phrase = data.notes[cut-1]?.phrase ?? data.notes[cut]?.phrase ?? 1;
+  const beatSeconds = 60 / grid.bpm;
+  const zero = Number(data.rhythm_zero ?? data.beat_phase ?? 0);
   const items = clipboard.notes.map(c => {
     const start = round(at + c.offset), end = round(start + c.length);
-    return {...JSON.parse(JSON.stringify(c.note)), start, end,
-            phrase: Math.max(...data.notes.map(n => n.phrase)) + 1};
+    const note = {...JSON.parse(JSON.stringify(c.note)), start, end, phrase};
+    if (data.rhythm_zero !== undefined && beatSeconds > 0) {
+      note.beat_start = round((start - zero) / beatSeconds);
+      note.beats = round((end - start) / beatSeconds);
+    }
+    return note;
   });
   if (items.at(-1).end > data.duration) { message('粘贴位置太靠后，超出了音频长度。'); return; }
   const busyAt = data.notes.some(n => items.some(it => it.start < n.end - 1e-6 && it.end > n.start + 1e-6));
   if (busyAt) { message('这里已有音符，先把播放头移到空拍处再粘贴。'); return; }
   const before = capture();
-  const index = data.notes.findIndex(n => n.start > at);
-  const cut = index < 0 ? data.notes.length : index;
   data.notes.splice(cut, 0, ...items);
   const map = new Map();
   data.notes.forEach((_, i) => {
@@ -322,11 +420,14 @@ function pasteClipboard() {
   reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
   picked = new Set(items.map((_, k) => cut+k));
   structureDirty = true;
+  structureVersion += 1;
+  redoStack.length = 0;
   rebuildRanges();
   row = rowOf[cut];
   selected = cut;
   history.push(before);
   renderRow(); renderControls(); draw();
+  refreshMidi();
   message(`已粘贴 ${items.length} 个音，点「保存校时」生效。`);
 }
 
@@ -349,7 +450,14 @@ function dirty() {
 }
 
 function noteLabel(n) {
-  return n.label.replaceAll('#','♯');
+  // 谱面用八度点代替括号：低八度点在下方，高八度点在上方。
+  let raw = String(n.label), octave = 0;
+  for (const c of raw) {
+    if ('(（'.includes(c)) octave -= 1;
+    else if ('[【'.includes(c)) octave += 1;
+  }
+  const text = raw.replace(/[()（）\[\]【】]/g, '').replaceAll('#', '♯').replaceAll('b', '♭');
+  return text + '\u0307'.repeat(Math.max(0, octave)) + '\u0323'.repeat(Math.max(0, -octave));
 }
 
 // 乐句下拉、音符按钮和时值输入只描述当前乐句；切换乐句时单独刷新，避免整页控件重绘。
@@ -395,6 +503,8 @@ function renderControls(updateFields = true) {
   for (const id of ['tap','finish','cancel']) el(id).disabled = !session;
   el('synth').disabled = locked || el('track').value === 'off';
   el('save').disabled = locked || !dirty();
+  el('undo').disabled = locked || !history.length;
+  el('redo').disabled = locked || !redoStack.length;
   el('undo').disabled = locked || !history.length;
   const [start,end] = bounds();
   el('seek').min = start;
@@ -729,6 +839,7 @@ function edit(change) {
     change();
     validateNotes();
     history.push(old);
+    redoStack.length = 0;
     message('修改已暂存，可立即叠听 MIDI。');
   } catch (error) { restore(old); message(error.message); }
   renderControls();
@@ -818,6 +929,7 @@ async function saveOrExport(path) {
   } else {
     body.changes = edits;
   }
+  if (markCalibrated) body.calibrated = true;
   try {
     const response = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Review-Key':token},
       body:JSON.stringify(body)});
@@ -1064,9 +1176,25 @@ function bind() {
   }
   el('confirm').onclick = () => edit(()=>reviewed.add(selected+1));
   el('confirmRow').onclick = () => edit(()=>ranges[row].forEach(i=>reviewed.add(i+1)));
+  el('insertNote').onclick = insertNote;
   el('deleteSel').onclick = deletePicked;
   el('duplicateSel').onclick = duplicatePicked;
-  el('undo').onclick = () => { stop(); restore(history.pop()); renderControls(); message('已撤销。'); };
+  el('undo').onclick = () => {
+    if (!history.length) return;
+    redoStack.push(capture());
+    stop(); structureVersion += 1;
+    restore(history.pop()); renderControls(); refreshMidi(); message('已撤销。');
+  };
+  el('redo').onclick = () => {
+    if (!redoStack.length) return;
+    history.push(capture());
+    stop(); structureVersion += 1;
+    restore(redoStack.pop()); renderControls(); refreshMidi(); message('已重做。');
+  };
+  el('pitchDown').onclick = () => transpose(-1);
+  el('pitchUp').onclick = () => transpose(1);
+  el('octDown').onclick = () => transpose(-12);
+  el('octUp').onclick = () => transpose(12);
   el('arm').onclick = () => {
     session = {first:selected,times:[]};
     const end = Math.max(currentTime()+1,data.notes[ranges[row].at(-1)].end+2);
@@ -1092,6 +1220,9 @@ function bind() {
       event.preventDefault(); picked = new Set(ranges[row]); draw(); renderControls();
     } else if (event.code === 'Escape') {
       picked.clear(); draw(); renderControls();
+    } else if (event.code === 'Space') {
+      event.preventDefault();
+      el('play').onclick();
     }
   });
   el('save').onclick = () => saveOrExport('/save');

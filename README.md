@@ -9,7 +9,7 @@
 
 ```text
 harmonica.py      命令入口：auto / review / render；双击时进入桌面窗口
-launcher.py       桌面窗口（Tk）：选文件夹、生成视频、打开校时页
+launcher.py       桌面窗口（Tk）：选素材与输出目录、生成动态谱/视频/简谱、进度条
 workflow.py       auto 总流程：找素材、工程签名、调用定时、写工程、出片
 pitch_only.py     紧凑谱解析与逐音定时：音高显著性、拍速/移调估计、起音与时值
 auto_align.py     自动对齐：起音候选 × ±36 半音移调上的动态规划
@@ -17,6 +17,7 @@ alignment.py      音频特征、分段 DTW 时间映射、移调
 features.py       伴奏抵消、Basic Pitch ONNX 特征、拍点估计
 quantize.py       把音频定时吸附到 1/8 拍网格和标准时值
 subtitles.py      ASS 字幕：双行接棒、逐音扫色、简谱节奏记号；ffmpeg 合成
+jianpu.py         按时间表导出可打印的简谱（A4 分页 PNG）
 review.py         本地校时服务（只绑 127.0.0.1）
 review_audio.py   校时页用的音频、标注 MIDI、标准时值事件
 review.js         review.html  校时页前端
@@ -45,6 +46,7 @@ run.cmd auto 歌曲目录
         │  ├─ review_audio.midi_bytes notes.json → melody.mid
         │  └─ subtitles.video         ASS + 伴奏 + 背景 → score.mp4
         └─ review.serve              另一次运行：本地校时页
+  （单独命令）jianpu.render_file       notes.json → 简谱_1.png …
 ```
 
 工程目录（默认 `歌曲目录\自动出谱`）里的文件：
@@ -55,6 +57,11 @@ run.cmd auto 歌曲目录
 | `score.ass` | 双行动态谱字幕 |
 | `melody.mid` | 与成片同零点、按标准拍位导出的旋律 MIDI |
 | `score.mp4` | 成片（伴奏 + 背景 + 烧录字幕） |
+| `score_recording.mp4` | 录音版成片（口琴录音 + 背景 + 字幕） |
+| `简谱_1.png` … | 练习用简谱，A4 分页 PNG |
+| `score_alpha.mov` | 透明底的纯谱子通道（ProRes 4444 + alpha，给剪辑软件叠背景用） |
+| `score_alpha.webm` | 同一通道的 VP9 小体积预览 |
+| `score_alpha_frames/` | 透明 PNG 序列（AE 勾 “PNG Sequence” 导入，体积最小） |
 | `review-mixer.json` | 校时页的四路试听音量 |
 
 ## 每一步在做什么
@@ -85,9 +92,35 @@ run.cmd auto 歌曲目录
 
 # 用已有 notes.json 重出字幕/成片
 .\run.cmd render "test\可不可以\自动出谱\notes.json" --video
+
+# 导出透明纯谱子通道：PNG 序列 / ProRes 4444 / VP9 预览，任选其一或组合
+.\run.cmd render "local\可不可以\自动出谱\notes.json" --alpha-png
+.\run.cmd render "local\可不可以\自动出谱\notes.json" --alpha --alpha-preview
+
+# 用动态视频做背景（不加 --background-video 时仍按原来的图片逻辑）
+.\run.cmd auto "local\可不可以" --background-video "local\背景.mp4"
+
+# 用口琴录音当音轨出一版（谱子、时间都不变，只是换声音）
+.\run.cmd auto "local\可不可以" --record "可不可以录音 .mp3"
+
+# 导出练习用简谱（每个小节按 4/4 分页，PNG 落在工程目录）
+.\run.cmd jianpu "local\可不可以\自动出谱"
 ```
 
 `auto` 还支持 `--bpm`（覆盖检测到的拍速）和 `--source-shift`（覆盖检测到的移调）。
+
+## 桌面窗口
+
+双击 `run.cmd`（或把歌曲文件夹拖到 `run.cmd` 上）打开窗口。不带参数时用 `pythonw` 启动，不会留一个黑色控制台窗口；带参数时仍在当前控制台里跑命令行。文件对话框默认从工程目录打开，窗口按系统 DPI 渲染，125%/150% 缩放下不会跳变：
+
+- 上半部分可以只选歌曲文件夹，也可以单独指定谱子、原曲、伴奏；原曲本身带伴奏（纯音乐）时勾「纯音乐（原曲自带伴奏）」，勾选后伴奏框会置灰并自动填成原曲路径；
+  选好文件夹后会自动识别并预填谱子、原曲、伴奏；
+- 输出目录留空时用「歌曲文件夹\自动出谱」，点「用默认输出目录」可以直接填回；
+- 三个生成按钮：**生成动态谱（MIDI）** 只算时间、字幕和 MIDI；**生成伴奏视频** 再压成片；**生成简谱** 用已有
+  `notes.json` 导出 A4 简谱；「试听与校时」打开本地校时页；下面一排「打开伴奏视频 / 打开录音视频 / 打开简谱 / 打开输出目录 / 打开歌曲目录」用系统关联程序直接打开（视频进播放器、目录进资源管理器）；
+- 「录音（口琴）」留空或文件不存在时，「生成录音视频」按钮是灰的；选好文件夹会自动找名字带「录音 / record / take / 演奏」的音频；
+- 目标目录已有成片、时间表或简谱时，会先弹窗确认是否覆盖；
+- 进度条按阶段显示百分比（找素材 → 分析音频 → 逐音时间 → 字幕 → MIDI → 压制），日志在下方实时输出。
 
 ## 工程签名与复用
 
@@ -97,10 +130,14 @@ run.cmd auto 歌曲目录
 - 输入变了但还没有人工校时 → 自动重算；
 - 输入变了且有人工校时 → 报错，要求换一个 `--out` 目录，避免覆盖校时结果。
 
+## 练习用简谱
+
+`jianpu` 把同一份 `beat_start`/`beats` 排成标准简谱：按小节分组、从第一个音所在的小节开始，短音画减时线、附点写在小圆里、长音用延音线、空隙补 `0` 休止，跨小节的长音拆成两段并画连音线；每行左侧标小节号，页眉写实际调号（`1 = C` 再按检测到的移调换算，例如原曲高一个半音就是 `1 = #C`）、速度和拍号。输出是 A4 分页 PNG（`简谱_1.png`、`简谱_2.png`…），可以直接打印，也可以配合伴奏之外的口琴练习使用。
+
 ## 校时页速查
 
 - 拖动音块中间改位置、拖右边缘改时值；位置吸附当前拍格，时值吸附标准值；
-- Shift/Ctrl 点选或 Ctrl 拖框多选，拖动任一个整组平移；Delete 删除，Ctrl+C/V 复制粘贴，Ctrl+A 全选本句，Esc 取消；
+- Shift/Ctrl 点选或 Ctrl 拖框多选，拖动任一个整组平移；Delete 删除，Ctrl+C/V 复制粘贴，Ctrl+A 全选本句，Esc 取消，空格播放/暂停；
 - Ctrl+滚轮缩放时间轴、Shift+滚轮改纵向高度、Alt+滚轮或 ◀/▶ 平移；「回到本句」回到当前乐句；
 - 金色扫色、简谱时值记号、`0` 休止都在字幕里画出；「下载标准节奏 MIDI」导出与成片一致的事件表。
 

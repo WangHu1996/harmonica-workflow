@@ -116,14 +116,16 @@ def row_symbols(group, notes, beat_cs):
 
 
 def symbol_row(symbols, size, cx, available, note_advance=.94):
-    """按符号排版：长音的延音线、附点占额外横向空间，长休止也留出位置。"""
-    def extra(sym):
-        lines, dots, dashes = value_marks(sym["beats"])
-        return .34*dots + .50*dashes
-    widths = [note_advance + extra(sym) for sym in symbols]
+    """按时值排版：半拍挤在一起，长音按拍数拉开，附点再多占一点。"""
+    def advance(sym):
+        beats = min(max(float(sym["beats"]), .125), 4.0)
+        _, dots, _ = value_marks(sym["beats"])
+        # 基准宽度 + 每拍 0.55 个字号：两个半拍之间几乎没有空格，长音后面自然留出空隙。
+        return .62 + .55 * beats + .30 * dots
+    widths = [advance(sym) for sym in symbols]
     positions = [0.]
     for i in range(1, len(symbols)):
-        positions.append(positions[-1] + widths[i-1] + .50*symbols[i]["spaces"])
+        positions.append(positions[-1] + widths[i-1])
     label = "" if symbols[0]["rest"] else str(symbols[0]["note"]["label"])
     first_left = .58 if any(c in label for c in "#♯b♭") else .29
     em_width = first_left + positions[-1] + widths[-1] + .31
@@ -215,13 +217,13 @@ def compact_ass(groups, schedule, data, settings):
         entrance = group[0][0]
         # 首句或前面留白达到 2.8 拍时显示入口提示。预览时间不足三拍时，只画来得及显示的点。
         if (not i or entrance-previous_end >= 2.8*beat) and beat >= 5:
-            start = max(previous_end, preview, entrance - 3 * beat)
+            start = max(previous_end, preview, entrance - 4 * beat)
             radius = max(3, round(size * .12))
             for beats_left in (2, 1, 0):
-                end = entrance - beats_left * beat
+                end = entrance - (beats_left + 1) * beat
                 if end <= start:
                     continue
-                # 三个点共享出现时刻，按拍从左向右依次消失；最靠近首音的一点消失时起吹。
+                # 和卡拉 OK 一样：最后一个点消失后再空一拍才起吹，不是点消失的瞬间起吹。
                 x = centers[0] - round(size * (1.0 + .42 * beats_left)) - radius
                 tags = (rf"\an7\pos({x},{row_y-radius})\p1\bord1.6\shad0\1c&HFFFAF6&"
                         rf"\fad(0,{min(60, (end-start)*10)})")
@@ -365,15 +367,53 @@ def make_ass(data, lead, fade, layout=None):
     return compact_ass(groups, schedule, data, settings)
 
 
-def video(ass, backing, output, duration, background=None, intro=0):
+def video(ass, backing, output, duration, background=None, intro=0, alpha=False,
+          preview=False, background_video=None, png=False):
+    """Burn the score. alpha/preview renders a transparent score-only channel; otherwise an opaque MP4."""
     output = output.resolve()
+    size, rate = "1920x1080", 30
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         shutil.copyfile(ass, Path(work) / "score.ass")
+        if alpha or preview or png:
+            # 纯谱子通道：透明画布上只画字，不混音；母版用 ProRes 4444，预览用 VP9。
+            # libass 在透明画布上只写 RGB、不写 alpha；先画在黑底上，再用亮度做遮罩得到真正的 alpha。
+            source = ["-f", "lavfi", "-i", f"color=c=black:s={size}:r={rate}"]
+            graph = ("[0:v]ass=score.ass,split[base][matte];"
+                     "[matte]format=gray,lutyuv=y='min(val*4,255)'[alpha];"
+                     "[base][alpha]alphamerge[out]")
+            if png:
+                frames = Path(work) / "frames"
+                frames.mkdir()
+                subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *source,
+                                "-filter_complex", graph, "-map", "[out]",
+                                "-c:v", "png", "-pix_fmt", "rgba", "-compression_level", "3", "-start_number", "0",
+                                "-t", f"{duration+intro:.6f}",
+                                str(frames / "score_alpha_%05d.png")], cwd=work, check=True)
+                dest = Path(output)
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.move(str(frames), str(dest))
+                return
+            encoder = (["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-crf", "32", "-b:v", "0",
+                        "-auto-alt-ref", "0"] if preview else
+                       ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"])
+            target = "alpha.webm" if preview else "alpha.mov"
+            subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *source,
+                            "-filter_complex", graph, "-map", "[out]", *encoder, "-an",
+                            "-t", f"{duration+intro:.6f}", target], cwd=work, check=True)
+            (Path(work) / target).replace(output)
+            return
         # 先将成片音轨解码为临时 WAV；部分 MP3 末尾的标签会被旧版 FFmpeg 当作坏包，分开解码和封装更稳妥。
         subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", "-i", str(backing.resolve()),
                         "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "pcm_f32le", "backing.wav"],
                        cwd=work, check=True)
-        if background:
+        if background_video:
+            # 动态背景：循环播放素材，缩放补边后与字幕合成。
+            picture = ["-stream_loop", "-1", "-i", str(Path(background_video).resolve())]
+            filters = ("scale=1920:1080:force_original_aspect_ratio=decrease,"
+                       "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,"
+                       "ass=score.ass")
+        elif background:
             picture = ["-loop", "1", "-framerate", "30", "-i", str(background.resolve())]
             filters = ("scale=1920:1080:force_original_aspect_ratio=decrease,"
                        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,"
