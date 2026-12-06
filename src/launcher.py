@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from types import SimpleNamespace
 
+import project
 import workflow
 
 
@@ -582,20 +583,8 @@ def start(initial=""):
                  state="readonly", width=11).pack(side="left")
 
     def set_calibrated(value):
-        doc = resolve_out() / "notes.json"
-        if not doc.is_file():
+        if not project.set_calibrated(resolve_out(), value):
             status.set("还没有工程，请先生成一次动态谱。")
-            return
-        try:
-            data = json.loads(doc.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as exc:
-            status.set(f"读取 notes.json 失败：{exc}")
-            return
-        data["calibrated"] = bool(value)
-        try:
-            workflow.write_json(doc, data)
-        except OSError as exc:
-            status.set(f"保存失败：{exc}")
             return
         refresh_badges()
         sync_buttons()
@@ -702,16 +691,10 @@ def start(initial=""):
         return Path(__file__).resolve().parent.parent / ".last.json"
 
     def save_last():
-        try:
-            last_path_file().write_text(json.dumps({"folder": folder.get().strip()}), encoding="utf-8")
-        except OSError:
-            pass
+        project.save_last(folder.get())
 
     def restore_last():
-        try:
-            saved = json.loads(last_path_file().read_text(encoding="utf-8")).get("folder", "")
-        except (OSError, ValueError):
-            return
+        saved = project.load_last()
         if saved and Path(saved).is_dir():
             folder.set(saved)
             autofill()

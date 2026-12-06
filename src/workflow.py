@@ -1,4 +1,4 @@
-﻿"""One-folder workflow for printed harmonica scores."""
+"""One-folder workflow for printed harmonica scores."""
 import hashlib
 import json
 import math
@@ -38,8 +38,23 @@ def _slug(name):
     return text or "未命名"
 
 
+LOG_PATH = [None]
+
+
+def _log(text):
+    path = LOG_PATH[0]
+    if path is None:
+        return
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"[{time.strftime('%H:%M:%S')}] {text}\n")
+    except OSError:
+        pass
+
+
 def _progress(percent, text=""):
-    # 桌面窗口按行读取这段进度；命令行里也保留可读的日志。
+    # 桌面窗口按行读取这段进度；同时写进工程的 run.log。
+    _log(f"{int(percent)}% {text}".rstrip())
     print(f"PROGRESS {int(percent)} {text}".rstrip(), flush=True)
 
 
@@ -199,6 +214,8 @@ def run(args):
 
 
 def _generate(args, inputs, out):
+    LOG_PATH[0] = out / "run.log"
+    _log(f"开始：{args.folder} -> {out}")
     title = _slug(getattr(args, "title", None) or args.folder.name)
     score, original, backing, background = inputs
     hashes = {p: _fingerprint(p) for p in {score, original, backing, background} if p is not None}

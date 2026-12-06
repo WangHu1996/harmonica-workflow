@@ -341,6 +341,80 @@ function transpose(semitones) {
   refreshMidi();
 }
 
+// 节奏模板：存相对拍位与时值，套用时保留目标句的音高。
+const TEMPLATE_KEY = 'harmonicaTemplates';
+function loadTemplates() {
+  try { return JSON.parse(localStorage.getItem(TEMPLATE_KEY) || '[]'); } catch (e) { return []; }
+}
+function saveTemplates(list) {
+  localStorage.setItem(TEMPLATE_KEY, JSON.stringify(list));
+}
+function renderTemplates() {
+  const select = el('templates'), list = loadTemplates();
+  select.innerHTML = '';
+  list.forEach((tpl, index) => {
+    const option = document.createElement('option');
+    option.value = String(index);
+    option.textContent = tpl.name;
+    select.appendChild(option);
+  });
+  if (!list.length) {
+    const option = document.createElement('option');
+    option.textContent = '（还没有模板）';
+    select.appendChild(option);
+  }
+}
+function phraseNotes(phrase) {
+  return data.notes.filter(n => n.phrase === phrase).sort((a, b) => a.start - b.start);
+}
+function saveTemplate() {
+  if (session || busy || !data.notes.length) return;
+  const phrase = data.notes[selected]?.phrase ?? 1;
+  const notes = phraseNotes(phrase);
+  if (!notes.length) return;
+  const beat = 60 / grid.bpm, base = notes[0].start;
+  const rhythm = notes.map(n => ({o: round((n.start - base) / beat), b: round((n.end - n.start) / beat)}));
+  const list = loadTemplates();
+  list.push({name: `第 ${phrase} 句（${notes.length} 音）`, notes: rhythm});
+  saveTemplates(list);
+  renderTemplates();
+  el('templates').value = String(list.length - 1);
+  message(`已把第 ${phrase} 句的节奏存为模板。`);
+}
+function applyTemplate() {
+  if (session || busy || !data.notes.length) return;
+  const list = loadTemplates(), index = Number(el('templates').value);
+  const template = list[index];
+  if (!template) { message('先存一个模板。'); return; }
+  const phrase = data.notes[selected]?.phrase ?? 1;
+  const targets = phraseNotes(phrase);
+  if (!targets.length) return;
+  const beat = 60 / grid.bpm, base = targets[0].start;
+  const before = capture();
+  const limit = targets.map(n => n.start).concat(data.duration).filter(v => v > base).sort((a, b) => a - b);
+  template.notes.forEach((step, i) => {
+    const note = targets[i];
+    if (!note) return;
+    const start = round(base + step.o * beat);
+    const end = round(start + Math.max(beat * .125, step.b * beat));
+    note.start = start;
+    note.end = Math.min(end, data.duration);
+    if (data.rhythm_zero !== undefined) {
+      note.beat_start = round((note.start - Number(data.rhythm_zero)) / beat);
+      note.beats = round((note.end - note.start) / beat);
+    }
+  });
+  structureDirty = true;
+  structureVersion += 1;
+  redoStack.length = 0;
+  rebuildRanges();
+  row = rowOf[selected];
+  history.push(before);
+  renderRow(); renderControls(); draw();
+  refreshMidi();
+  message(`已套用「${template.name}」到第 ${phrase} 句（共 ${targets.length} 音）。`);
+}
+
 // 在播放头处插入一个指定音高的音；时值取「时值」输入框，找不到就按半拍。
 function insertNote() {
   if (session || busy) return;
@@ -1192,6 +1266,9 @@ function bind() {
   el('confirm').onclick = () => edit(()=>reviewed.add(selected+1));
   el('confirmRow').onclick = () => edit(()=>ranges[row].forEach(i=>reviewed.add(i+1)));
   el('insertNote').onclick = insertNote;
+  el('saveTemplate').onclick = saveTemplate;
+  el('applyTemplate').onclick = applyTemplate;
+  renderTemplates();
   const scheduleAutoSave = () => {
     if (autoSaveTimer) clearInterval(autoSaveTimer);
     const minutes = Number(el('autoSave').value) || 0;
