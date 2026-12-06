@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from types import SimpleNamespace
 
+import commands
 import project
 import workflow
 
@@ -337,16 +338,13 @@ def start(initial=""):
             if not (out / "notes.json").is_file():
                 status.set("请先生成一次动态谱（MIDI）。")
                 return
-            argv = exe + ["preview", str(out / "notes.json"), "--style", style.get(),
-                          "--font-size", font_size.get(), "--size", size_opt.get(),
-                          "--fit", FIT.get(fit_opt.get(), "cover")] + (["--badge"] if badge_opt.get() else [])
-            if background.get().strip():
-                video_bg = Path(background.get()).suffix.lower() in (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
-                argv += (["--background-video"] if video_bg else ["--background"]) + [background.get().strip()]
-            if export_next[0]:
-                argv.append("--all")
-                export_next[0] = False
-                status.set("正在进行一键导出…")
+            background_text = background.get().strip()
+            is_video_bg = Path(background_text).suffix.lower() in (
+                ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
+            argv = commands.preview_argv(
+                exe, out / "notes.json", style=style.get(), font_size=font_size.get(),
+                size=size_opt.get(), fit=fit_opt.get(), badge=badge_opt.get(),
+                background=background_text or None, background_video=is_video_bg)
         elif kind == "export":
             if not (out / "notes.json").is_file():
                 status.set("请先生成一次动态谱（MIDI）。")
@@ -412,11 +410,8 @@ def start(initial=""):
             if original.get().strip():
                 argv += ["--original", original.get().strip()]
         elif kind in ("jianpu", "jianpu_pdf"):
-            argv = exe + ["jianpu", str(out)]
-            if kind == "jianpu_pdf":
-                argv.append("--pdf")
-            if title.get().strip():
-                argv += ["--title", title.get().strip()]
+            argv = commands.jianpu_argv(exe, out, pdf=(kind == "jianpu_pdf"),
+                                       title=title.get().strip() or None)
         elif kind == "alpha":
             if not (out / "notes.json").is_file():
                 status.set("请先生成一次动态谱（MIDI）或视频。")
