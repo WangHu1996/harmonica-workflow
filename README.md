@@ -7,6 +7,8 @@
 
 ## 目录结构
 
+Python 源码集中在 `src\`；`run.cmd` 会从那里启动，测试用 `python -m unittest discover -s test`。
+
 ```text
 harmonica.py      命令入口：auto / review / render；双击时进入桌面窗口
 launcher.py       桌面窗口（Tk）：选素材与输出目录、生成动态谱/视频/简谱、进度条
@@ -98,7 +100,7 @@ run.cmd auto 歌曲目录
 .\run.cmd render "local\可不可以\自动出谱\notes.json" --alpha --alpha-preview
 
 # 用动态视频做背景（不加 --background-video 时仍按原来的图片逻辑）
-.\run.cmd auto "local\可不可以" --background-video "local\背景.mp4"
+.\run.cmd auto "local\可不可以" --background-video "local\背景.mp4" --fps 60 --size 3840x2160
 
 # 用口琴录音当音轨出一版（谱子、时间都不变，只是换声音）
 .\run.cmd auto "local\可不可以" --record "可不可以录音 .mp3"

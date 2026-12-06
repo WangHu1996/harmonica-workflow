@@ -9,11 +9,18 @@ import tempfile
 import time
 
 from pitch_only import align_recordings
-from subtitles import make_ass, video
+from subtitles import badge_event, make_ass, video
 
 
 # 新建自动工程的排版预设，坐标基于 1920×1080。row_gap 是两行中心距，note_advance 是字号的倍数。
 LAYOUT = dict(placement="center", font_size=60, y=873, row_gap=103, accidental_scale=.65, note_advance=.88)
+# 排版样式模板：只覆盖字号/位置/行距，其余逻辑不变。
+STYLES = {
+    "默认": {},
+    "大字": dict(font_size=72, y=850, row_gap=122),
+    "紧凑": dict(font_size=52, y=890, row_gap=92),
+    "靠下": dict(font_size=62, y=880, row_gap=100),
+}
 AUDIO = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff"}
 IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 VIDEOS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
@@ -50,6 +57,16 @@ def register(commands):
     auto.add_argument("--alpha-png", action="store_true", help="also export a PNG sequence with alpha")
     auto.add_argument("--record", type=Path, help="recording used as the audio for the recording video")
     auto.add_argument("--title", help="song name used in output file names (default: folder name)")
+    auto.add_argument("--style", choices=tuple(STYLES), default="默认", help="layout preset")
+    auto.add_argument("--font-size", type=int, help="override the score font size")
+    auto.add_argument("--fps", type=int, default=30, help="video frame rate (default 30)")
+    auto.add_argument("--size", default="1920x1080", help="video size like 1920x1080 or 3840x2160")
+    auto.add_argument("--badge", action="store_true", help="keep a BPM/key badge on screen")
+    auto.add_argument("--all", action="store_true", help="also export the jianpu PDF and the PNG sequence")
+    auto.add_argument("--export", help="comma list: jianpu,video,record,alpha")
+    auto.add_argument("--fit", choices=("cover", "contain", "stretch", "blur", "tile",
+                             "铺满（裁切）", "完整（黑边）", "拉伸", "模糊铺底", "平铺"),
+                      default="cover", help="how the background image fills the frame")
     auto.add_argument("--reanalyze", action="store_true", help="recompute an automatic project without manual edits")
     auto.add_argument("--bpm", type=float, help="override detected count-in tempo")
     auto.add_argument("--source-shift", type=int, help="override detected score-to-recording shift in semitones")
@@ -236,9 +253,11 @@ def _generate(args, inputs, out):
     # lead 指字幕预显，intro_seconds 指新增静音。后者同时参与字幕时间和音频延迟计算。
     lead = max(2.4, 3*data["beat_seconds"])
     ass = out / "score.ass"
-    body = make_ass(data, lead, 160)
-    _progress(78, '字幕已生成')
+    data.setdefault("layout", {})["badge"] = bool(getattr(args, "badge", False))
     data["title"] = title
+    body = make_ass(data, lead, 160)
+    body += badge_event(data, data["duration"] + float(data.get("intro_seconds") or 0))
+    _progress(78, '字幕已生成')
     if not reuse or moved:
         write_json(doc, data)
     ass.write_text(body, encoding="utf-8-sig")
@@ -250,20 +269,48 @@ def _generate(args, inputs, out):
     _progress(84, 'MIDI 已导出')
     print(out / "melody.mid", flush=True)
     intro = data.get("intro_seconds", 0)
+    wanted = set()
+    if getattr(args, "export", None):
+        wanted = {part.strip() for part in args.export.split(",") if part.strip()}
+    elif getattr(args, "all", False):
+        wanted = {"jianpu", "video", "record", "alpha"}
     if getattr(args, "alpha", False) or getattr(args, "alpha_preview", False) or getattr(args, "alpha_png", False):
         _progress(86, '正在导出字幕通道视频')
         if args.alpha:
             master = out / f"{title} 透明通道.mov"
-            video(ass, None, master, data["duration"], intro=intro, alpha=True)
+            video(ass, None, master, data["duration"], intro=intro, alpha=True,
+                  size=args.size, fps=args.fps,
+                  progress=lambda f: _progress(86 + int(2 * f), f'透明通道 {f*100:.0f}%'))
             print(master, flush=True)
         if args.alpha_preview:
             preview = out / f"{title} 透明通道.webm"
-            video(ass, None, preview, data["duration"], intro=intro, preview=True)
+            video(ass, None, preview, data["duration"], intro=intro, preview=True,
+                  size=args.size, fps=args.fps,
+                  progress=lambda f: _progress(87 + int(1 * f), f'透明通道 {f*100:.0f}%'))
             print(preview, flush=True)
         if getattr(args, "alpha_png", False):
             folder = out / f"{title} PNG序列"
-            video(ass, None, folder, data["duration"], intro=intro, png=True)
+            video(ass, None, folder, data["duration"], intro=intro, png=True,
+                  size=args.size, fps=args.fps,
+                  progress=lambda f: _progress(94 + int(5 * f), f'PNG 序列 {f*100:.0f}%'))
             print(folder, flush=True)
+    if "jianpu" in wanted:
+        from jianpu import render_file as _render_sheet
+        _progress(0, '一键导出：简谱（PNG + PDF）')
+        print('导出简谱（PNG + PDF）…', flush=True)
+        _render_sheet(doc, out, title, pdf=True)
+    if not args.no_video:
+        _progress(86, '一键导出 2/4：伴奏视频')
+        _progress(90, '正在压制视频')
+        is_video = background is not None and background.suffix.lower() in VIDEOS
+        clip = out / f"{title} 伴奏视频.mp4"
+        video(ass, backing, clip, data["duration"],
+              None if is_video else background, intro,
+              background_video=background if is_video else None,
+              size=args.size, fps=args.fps, fit=args.fit,
+              progress=lambda f: _progress(int(f * 100) if wanted else 86 + int(6 * f),
+                                           f'正在压制视频 {f*100:.0f}%'))
+        print(clip, flush=True)
     record = getattr(args, "record", None)
     if record is not None:
         record = record if record.is_absolute() else (args.folder / record)
@@ -275,16 +322,19 @@ def _generate(args, inputs, out):
         is_video_bg = background is not None and background.suffix.lower() in VIDEOS
         video(ass, record, clip, data["duration"],
               None if is_video_bg else background, intro,
-              background_video=background if is_video_bg else None)
+              background_video=background if is_video_bg else None,
+              size=args.size, fps=args.fps, fit=args.fit,
+              progress=lambda f: _progress(int(f * 100) if wanted else 92 + int(3 * f),
+                                           f'录音视频 {f*100:.0f}%'))
         print(clip, flush=True)
-    if not args.no_video:
-        _progress(90, '正在压制视频')
-        is_video = background is not None and background.suffix.lower() in VIDEOS
-        clip = out / f"{title} 伴奏视频.mp4"
-        video(ass, backing, clip, data["duration"],
-              None if is_video else background, intro,
-              background_video=background if is_video else None)
-        print(clip, flush=True)
+    if "alpha" in wanted:
+        _progress(0, '一键导出：透明 PNG 序列')
+        print('导出透明 PNG 序列…', flush=True)
+        video(ass, None, out / f"{title} PNG序列", data["duration"], intro=intro, png=True,
+              size=args.size, fps=args.fps,
+              progress=lambda f: _progress(int(f * 100) if wanted else 96 + int(3 * f),
+                                           f'PNG 序列 {f*100:.0f}%'))
+        print(out / f"{title} PNG序列", flush=True)
     _progress(100, '完成')
 
 

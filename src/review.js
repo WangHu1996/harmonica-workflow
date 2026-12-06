@@ -20,6 +20,7 @@ let midiCache = null;
 let structureVersion = 0;
 let redoStack = [];
 let pendingCalib = null;
+let autoSaveTimer = null;
 let drag = null;
 let zoomX = 1, zoomY = 1;
 // 自由视图：平移后固定一个时间窗，不再跟着当前乐句；选句或「回到本句」时清空。
@@ -941,6 +942,7 @@ async function saveOrExport(path) {
     body.changes = edits;
   }
   if (pendingCalib !== null) body.calibrated = pendingCalib;
+  body.backupCount = Number(el('backupCount').value) || 20;
   try {
     const response = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Review-Key':token},
       body:JSON.stringify(body)});
@@ -1190,6 +1192,15 @@ function bind() {
   el('confirm').onclick = () => edit(()=>reviewed.add(selected+1));
   el('confirmRow').onclick = () => edit(()=>ranges[row].forEach(i=>reviewed.add(i+1)));
   el('insertNote').onclick = insertNote;
+  const scheduleAutoSave = () => {
+    if (autoSaveTimer) clearInterval(autoSaveTimer);
+    const minutes = Number(el('autoSave').value) || 0;
+    if (minutes > 0) autoSaveTimer = setInterval(() => {
+      if (!busy && !session && dirty()) saveOrExport('/save');
+    }, minutes * 60000);
+  };
+  el('autoSave').onchange = scheduleAutoSave;
+  scheduleAutoSave();
   el('calibOn').onclick = () => {
     data.calibrated = true; updateCalib();
     pendingCalib = true; saveOrExport('/save');

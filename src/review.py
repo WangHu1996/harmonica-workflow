@@ -17,6 +17,26 @@ MIXER_TRACKS = ("original", "backing", "midi", "click")
 
 
 # 浏览器按从 1 开始的音符序号提交起止秒数。修改作用于读出的工程对象，通过整曲检查后才落盘。
+def backup_project(doc, keep=20):
+    # 每次保存前把当前 notes.json 复制到 backups/，只保留最近 keep 份。
+    import time as _time
+    folder = doc.parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = _time.strftime("%Y%m%d-%H%M%S")
+    target = folder / f"notes_{stamp}.json"
+    index = 1
+    while target.exists():
+        target = folder / f"notes_{stamp}-{index}.json"
+        index += 1
+    target.write_bytes(doc.read_bytes())
+    files = sorted(folder.glob("notes_*.json"))
+    for old in files[:-max(1, keep)]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
 def apply_edits(data, changes):
     if not isinstance(changes, list) or len(changes) > len(data["notes"]):
         raise ValueError("无效的音符修改数量")
@@ -198,6 +218,7 @@ def serve(project, no_browser, original_override=None):
                         return self.reply(200, "audio/midi", payload, "harmonica.mid")
                     if original_override:
                         data["original"] = str(original)
+                    backup_project(doc, int(req.get("backupCount") or 20))
                     write_json(doc, data)
                     revision = hashlib.sha256(doc.read_bytes()).hexdigest()
                 self.send_json(200, {"revision": revision})

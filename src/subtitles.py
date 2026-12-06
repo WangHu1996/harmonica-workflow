@@ -1,5 +1,6 @@
 import math
 import shutil
+import os
 import subprocess
 import tempfile
 from itertools import groupby
@@ -367,28 +368,105 @@ def make_ass(data, lead, fade, layout=None):
     return compact_ass(groups, schedule, data, settings)
 
 
+FIT_ALIASES = {"铺满（裁切）": "cover", "铺满": "cover", "完整（黑边）": "contain",
+               "完整": "contain", "拉伸": "stretch", "模糊铺底": "blur", "模糊": "blur",
+               "平铺": "tile"}
+
+
+def _fit_name(fit):
+    text = (fit or "cover").strip()
+    return FIT_ALIASES.get(text, text.lower())
+
+
+def _fit_chain(fit, width, height):
+    """Background fitting: contain / cover / stretch / blur."""
+    fit = _fit_name(fit)
+    if fit == "stretch":
+        return f"scale={width}:{height},setsar=1"
+    if fit == "cover":
+        return (f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},setsar=1")
+    if fit == "blur":
+        return (f"split=2[bg0][fg0];"
+                f"[bg0]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},gblur=sigma=24[bg];"
+                f"[fg0]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1")
+    return (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+
+
+def _tile_image(source, width, height, work):
+    """平铺：把图片缩到半幅，重复 2×2 铺满画布，输出一张临时 PNG。"""
+    from PIL import Image
+    half = (max(2, width // 2), max(2, height // 2))
+    tile = Image.open(source).convert("RGB").resize(half)
+    canvas = Image.new("RGB", (width, height))
+    for y in (0, half[1]):
+        for x in (0, half[0]):
+            canvas.paste(tile, (x, y))
+    target = Path(work) / "tiled.png"
+    canvas.save(target)
+    return target
+
+
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def _run_with_progress(cmd, total, progress, cwd):
+    """Run ffmpeg and report real progress from -progress pipe:1."""
+    if progress is None:
+        subprocess.run(cmd, cwd=cwd, check=True, stdout=subprocess.DEVNULL, **NO_WINDOW)
+        return
+    full = cmd[:5] + ["-progress", "pipe:1", "-nostats"] + cmd[5:]
+    proc = subprocess.Popen(full, cwd=cwd,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            **NO_WINDOW)
+    for line in proc.stdout:
+        key, _, value = line.strip().partition("=")
+        if key in ("out_time_us", "out_time_ms") and total:
+            try:
+                done = int(value) / 1e6
+            except ValueError:
+                continue
+            progress(min(1.0, max(0.0, done / total)))
+        elif key == "out_time" and total:
+            try:
+                hours, minutes, seconds = value.split(":")
+                done = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+            except ValueError:
+                continue
+            progress(min(1.0, max(0.0, done / total)))
+    error = proc.stderr.read()
+    if proc.wait() != 0:
+        raise RuntimeError(f"FFmpeg 渲染失败：{error[-400:]}")
+
+
 def video(ass, backing, output, duration, background=None, intro=0, alpha=False,
-          preview=False, background_video=None, png=False):
+          preview=False, background_video=None, png=False, size="1920x1080", fps=30,
+          fit="cover", progress=None):
     """Burn the score. alpha/preview renders a transparent score-only channel; otherwise an opaque MP4."""
     output = output.resolve()
-    size, rate = "1920x1080", 30
+    width, height = (int(v) for v in str(size).lower().split("x"))
+    rate = int(fps)
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         shutil.copyfile(ass, Path(work) / "score.ass")
         if alpha or preview or png:
             # 纯谱子通道：透明画布上只画字，不混音；母版用 ProRes 4444，预览用 VP9。
             # libass 在透明画布上只写 RGB、不写 alpha；先画在黑底上，再用亮度做遮罩得到真正的 alpha。
-            source = ["-f", "lavfi", "-i", f"color=c=black:s={size}:r={rate}"]
+            source = ["-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r={rate}"]
             graph = ("[0:v]ass=score.ass,split[base][matte];"
                      "[matte]format=gray,lutyuv=y='min(val*4,255)'[alpha];"
                      "[base][alpha]alphamerge[out]")
             if png:
                 frames = Path(work) / "frames"
                 frames.mkdir()
-                subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *source,
-                                "-filter_complex", graph, "-map", "[out]",
-                                "-c:v", "png", "-pix_fmt", "rgba", "-compression_level", "3", "-start_number", "0",
-                                "-t", f"{duration+intro:.6f}",
-                                str(frames / "score_alpha_%05d.png")], cwd=work, check=True)
+                _run_with_progress([ffmpeg(), "-v", "error", "-nostdin", "-y", *source,
+                                    "-filter_complex", graph, "-map", "[out]",
+                                    "-c:v", "png", "-pix_fmt", "rgba", "-compression_level", "3",
+                                    "-start_number", "0", "-t", f"{duration+intro:.6f}",
+                                    str(frames / "score_alpha_%05d.png")],
+                                   duration + intro, progress, work)
                 dest = Path(output)
                 if dest.exists():
                     shutil.rmtree(dest)
@@ -398,35 +476,83 @@ def video(ass, backing, output, duration, background=None, intro=0, alpha=False,
                         "-auto-alt-ref", "0"] if preview else
                        ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"])
             target = "alpha.webm" if preview else "alpha.mov"
-            subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *source,
-                            "-filter_complex", graph, "-map", "[out]", *encoder, "-an",
-                            "-t", f"{duration+intro:.6f}", target], cwd=work, check=True)
+            _run_with_progress([ffmpeg(), "-v", "error", "-nostdin", "-y", *source,
+                                "-filter_complex", graph, "-map", "[out]", *encoder, "-an",
+                                "-t", f"{duration+intro:.6f}", target],
+                               duration + intro, progress, work)
             (Path(work) / target).replace(output)
             return
         # 先将成片音轨解码为临时 WAV；部分 MP3 末尾的标签会被旧版 FFmpeg 当作坏包，分开解码和封装更稳妥。
         subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", "-i", str(backing.resolve()),
                         "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "pcm_f32le", "backing.wav"],
-                       cwd=work, check=True)
+                       cwd=work, check=True, **NO_WINDOW)
         if background_video:
             # 动态背景：循环播放素材，缩放补边后与字幕合成。
             picture = ["-stream_loop", "-1", "-i", str(Path(background_video).resolve())]
-            filters = ("scale=1920:1080:force_original_aspect_ratio=decrease,"
-                       "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,"
-                       "ass=score.ass")
+            filters = _fit_chain(fit, width, height) + ",format=yuv420p,ass=score.ass"
         elif background:
-            picture = ["-loop", "1", "-framerate", "30", "-i", str(background.resolve())]
-            filters = ("scale=1920:1080:force_original_aspect_ratio=decrease,"
-                       "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,"
-                       "ass=score.ass")
+            source = background
+            if _fit_name(fit) == "tile":
+                source = _tile_image(background, width, height, work)
+                filters = f"scale={width}:{height},setsar=1,format=yuv420p,ass=score.ass"
+            else:
+                filters = _fit_chain(fit, width, height) + ",format=yuv420p,ass=score.ass"
+            picture = ["-loop", "1", "-framerate", "30", "-i", str(source.resolve())]
         else:
-            picture = ["-f", "lavfi", "-i", "color=c=0x192631:s=1920x1080:r=30"]
+            picture = ["-f", "lavfi", "-i", f"color=c=0x192631:s={width}x{height}:r={rate}"]
             filters = "ass=score.ass"
         # 片头静音通过移动音频时间戳并从零补齐来实现；视频总长同时加上 intro，音画使用同一偏移。
         delay = ["-af", f"asetpts=PTS-STARTPTS+{intro:.6f}/TB,aresample=first_pts=0"] if intro else []
-        subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *picture, "-i", "backing.wav",
-                        "-map", "0:v:0", "-map", "1:a:0", "-vf", filters,
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p",
-                        *delay, "-c:a", "aac", "-b:a", "256k", "-t", f"{duration+intro:.6f}", "-movflags", "+faststart",
-                        "complete.mp4"], cwd=work, check=True)
+        _run_with_progress([ffmpeg(), "-v", "error", "-nostdin", "-y", *picture, "-i", "backing.wav",
+                            "-map", "0:v:0", "-map", "1:a:0", "-vf", filters,
+                            "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p",
+                            *delay, "-c:a", "aac", "-b:a", "256k", "-t", f"{duration+intro:.6f}",
+                            "-movflags", "+faststart", "complete.mp4"],
+                           duration + intro, progress, work)
         # 只有 FFmpeg 完整退出才替换目标视频；渲染中的半成品位于临时目录。
         (Path(work) / "complete.mp4").replace(output)
+
+
+def preview(ass, output, time, background=None, background_video=None, size="1920x1080",
+            fit="cover"):
+    """Render one frame of the score for a quick look at the current style."""
+    width, height = (int(v) for v in str(size).lower().split("x"))
+    output = output.resolve()
+    with tempfile.TemporaryDirectory(dir=output.parent) as work:
+        shutil.copyfile(ass, Path(work) / "score.ass")
+        if background_video:
+            source = ["-ss", f"{time:.3f}", "-copyts", "-i", str(Path(background_video).resolve())]
+            filters = _fit_chain(fit, width, height) + ",ass=score.ass"
+        elif background:
+            picture = background
+            if _fit_name(fit) == "tile":
+                picture = _tile_image(background, width, height, work)
+                filters = f"scale={width}:{height},setsar=1,ass=score.ass"
+            else:
+                filters = _fit_chain(fit, width, height) + ",ass=score.ass"
+            source = ["-itsoffset", f"{time:.3f}", "-loop", "1", "-framerate", "30", "-i",
+                      str(picture.resolve())]
+        else:
+            source = ["-itsoffset", f"{time:.3f}", "-f", "lavfi", "-i", f"color=c=0x192631:s={size}:r=30"]
+            filters = "ass=score.ass"
+        subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *source, "-vf", filters,
+                        "-frames:v", "1", "preview.png"], cwd=work, check=True)
+        (Path(work) / "preview.png").replace(output)
+
+
+def badge_event(data, end_seconds):
+    """常驻角标：♩=BPM · 1=调。由 layout.badge 控制，默认关闭。"""
+    layout = data.get("layout") or {}
+    if not layout.get("badge"):
+        return ""
+    bpm = float(data.get("bpm") or 0)
+    if not bpm and data.get("beat_seconds"):
+        bpm = 60 / float(data["beat_seconds"])
+    names = ("C", "#C", "D", "#D", "E", "F", "#F", "G", "#G", "A", "#A", "B")
+    key = names[int(data.get("source_shift") or 0) % 12]
+    parts = [str(data.get("title") or ""), f"♩={bpm:.0f}" if bpm else "", f"1={key}"]
+    text = " · ".join(part for part in parts if part)
+    seconds = max(0.0, float(end_seconds))
+    stamp = f"{int(seconds // 3600)}:{int(seconds % 3600 // 60):02d}:{seconds % 60:05.2f}"
+    return (f"Dialogue: 0,0:00:00.00,{stamp},Default,,0,0,0,,"
+            f"{{\\an7\\pos(40,40)\\fs34\\c&HFFFFFF&\\bord2}}{text}\n")

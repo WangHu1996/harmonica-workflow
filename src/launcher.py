@@ -48,9 +48,25 @@ def start(initial=""):
     title = tk.StringVar()
     channel = tk.StringVar(value="PNG 序列")
     pdf_opt = tk.BooleanVar(value=False)
+    style = tk.StringVar(value="默认")
+    font_size = tk.StringVar(value="60")
+    fps_opt = tk.StringVar(value="30")
+    size_opt = tk.StringVar(value="1920x1080")
+    fit_opt = tk.StringVar(value="铺满（裁切）")
+    badge_opt = tk.BooleanVar(value=True)
+    exp_jianpu = tk.BooleanVar(value=True)
+    exp_video = tk.BooleanVar(value=True)
+    exp_record = tk.BooleanVar(value=True)
+    exp_alpha = tk.BooleanVar(value=False)
+    FIT = {"铺满（裁切）": "cover", "完整（黑边）": "contain", "拉伸": "stretch",
+           "模糊铺底": "blur", "平铺": "tile"}
     two_in_one = tk.BooleanVar(value=False)
     events = queue.Queue()
     workers = {}
+    export_next = [False]
+    export_was = [False]
+    active_kinds = set()
+    pulse = [False]
     review_url = {}
     review_target = {}
     closing = False
@@ -59,7 +75,7 @@ def start(initial=""):
         text = folder.get().strip()
         if text and Path(text).expanduser().is_dir():
             return Path(text).expanduser()
-        return Path(__file__).resolve().parent
+        return Path(__file__).resolve().parent.parent
 
     def autofill():
         # 选好文件夹后按与命令行相同的规则预填谱子、原曲、伴奏；只有一条音轨时勾「纯音乐」。
@@ -76,6 +92,9 @@ def start(initial=""):
         score.set(str(sheet))
         original.set(str(orig))
         single = back.resolve() == orig.resolve()
+        # 换歌时先清掉上一首的「纯音乐」记忆，避免 sync_single 把新伴奏又覆盖回空。
+        was_single[0] = False
+        backing_saved[0] = ""
         backing.set("" if single else str(back))
         two_in_one.set(single)
         sync_single()
@@ -94,9 +113,22 @@ def start(initial=""):
                  and p.suffix.lower() in workflow.AUDIO
                  and any(t in p.stem.lower() for t in ("录音", "record", "take", "演奏"))]
         record.set(str(takes[0]) if takes else "")
+        exp_record.set(bool(takes))
         note = "（原曲自带伴奏，已勾选纯音乐）" if single else ""
         status.set(f"已识别：{sheet.name}、{orig.name}{note}")
         try:
+            save_last()
+        except NameError:
+            pass
+        try:
+            pulse[0] = not pulse[0]
+            if active_kinds:
+                for key in list(active_kinds):
+                    label = badge_marks.get(key)
+                    if label is not None:
+                        label.configure(fg="#d9822b" if pulse[0] else "#f0b46a")
+                window.after(600, tick)
+                return
             refresh_badges()
         except Exception as exc:
             status.set(f"状态灯刷新失败：{type(exc).__name__}: {exc}")
@@ -180,6 +212,8 @@ def start(initial=""):
             actions[kind].configure(state="normal" if root_ok else "disabled")
         for kind in ("jianpu", "jianpu_pdf", "review", "alpha"):
             actions[kind].configure(state="normal" if project else "disabled")
+        preview_btn.configure(state="normal" if project else "disabled")
+        export_btn.configure(state="normal" if project else "disabled")
         take_ok = bool(record.get().strip()) and Path(record.get()).expanduser().is_file()
         actions["record"].configure(state="normal" if root_ok and take_ok else "disabled")
         try:
@@ -218,13 +252,15 @@ def start(initial=""):
                  "video": "伴奏视频", "recording": "录音视频", "alpha": "字幕通道"}
         for key, label in badge_marks.items():
             ok = bool(state.get(key, False))
-            label.configure(text=("● " if ok else "○ ") + names.get(key, key),
-                            fg="#1f7a3f" if ok else "#999999")
+            text = ("● " if ok else "○ ") + names.get(key, key)
+            if key in active_kinds:
+                label.configure(text=text, fg="#d9822b" if pulse[0] else "#f0b46a")
+            else:
+                label.configure(text=text, fg="#1f7a3f" if ok else "#999999")
 
     def set_default_out(_=None):
         if folder.get():
             out_dir.set(str(Path(folder.get()).expanduser() / "自动出谱"))
-    ttk.Button(pane, text="用默认输出目录", command=set_default_out).grid(row=4, column=3, sticky="w", padx=6)
 
     badges = ttk.Frame(pane)
     badges.grid(row=9, column=0, columnspan=4, sticky="w", pady=(4, 0))
@@ -264,6 +300,9 @@ def start(initial=""):
         return any(kind != "review" and proc.poll() is None for kind, proc in workers.items())
 
     def launch(kind):
+        if kind == "export":
+            export_next[0] = True
+            kind = "video"
         nonlocal workers
         root = Path(folder.get()).expanduser().resolve()
         if not folder.get() or not root.is_dir():
@@ -293,8 +332,54 @@ def start(initial=""):
             if not messagebox.askyesno("覆盖确认", f"目标目录已有简谱：\n{out}\n\n是否重新导出并覆盖？"):
                 return
         exe = [sys.executable, "-u", str(Path(__file__).with_name("harmonica.py"))]
-        if kind in ("midi", "video"):
-            argv = exe + ["auto", str(root), "--out", str(out)]
+        if kind == "preview":
+            if not (out / "notes.json").is_file():
+                status.set("请先生成一次动态谱（MIDI）。")
+                return
+            argv = exe + ["preview", str(out / "notes.json"), "--style", style.get(),
+                          "--font-size", font_size.get(), "--size", size_opt.get(),
+                          "--fit", FIT.get(fit_opt.get(), "cover")] + (["--badge"] if badge_opt.get() else [])
+            if background.get().strip():
+                video_bg = Path(background.get()).suffix.lower() in (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
+                argv += (["--background-video"] if video_bg else ["--background"]) + [background.get().strip()]
+            if export_next[0]:
+                argv.append("--all")
+                export_next[0] = False
+                status.set("正在进行一键导出…")
+        elif kind == "export":
+            if not (out / "notes.json").is_file():
+                status.set("请先生成一次动态谱（MIDI）。")
+                return
+            try:
+                calibrated = bool(json.loads((out / "notes.json").read_text(encoding="utf-8-sig")).get("calibrated"))
+            except (OSError, ValueError):
+                calibrated = False
+            if not calibrated and not messagebox.askyesno(
+                    "尚未校准", "这个工程的 MIDI 还没有标记为已校准，\n确定一键导出吗？"):
+                return
+            argv = exe + ["auto", str(root), "--out", str(out), "--all",
+                          "--style", style.get(), "--font-size", font_size.get(),
+                          "--fps", fps_opt.get(), "--size", size_opt.get(),
+                          "--fit", FIT.get(fit_opt.get(), "cover")]
+            if badge_opt.get():
+                argv.append("--badge")
+            if title.get().strip():
+                argv += ["--title", title.get().strip()]
+            if score.get().strip():
+                argv += ["--score", score.get().strip()]
+            if original.get().strip():
+                argv += ["--original", original.get().strip()]
+            if backing.get().strip():
+                argv += ["--backing", backing.get().strip()]
+            if background.get().strip():
+                flag = "--background-video" if Path(background.get()).suffix.lower() in VIDEOS else "--background"
+                argv += [flag, background.get().strip()]
+            if record.get().strip() and Path(record.get()).is_file():
+                argv += ["--record", record.get().strip()]
+        elif kind in ("midi", "video"):
+            argv = exe + ["auto", str(root), "--out", str(out), "--style", style.get(),
+                          "--font-size", font_size.get(), "--fps", fps_opt.get(),
+                          "--size", size_opt.get(), "--fit", FIT.get(fit_opt.get(), "cover")] + (["--badge"] if badge_opt.get() else [])
             if title.get().strip():
                 argv += ["--title", title.get().strip()]
             if score.get().strip():
@@ -342,10 +427,28 @@ def start(initial=""):
             if target.exists() and not messagebox.askyesno(
                     "覆盖确认", f"目标位置已有字幕通道素材：\n{target}\n\n是否重新导出并覆盖？"):
                 return
-            argv = exe + ["render", str(out / "notes.json"), flag]
+            argv = exe + ["render", str(out / "notes.json"), flag,
+                          "--fps", fps_opt.get(), "--size", size_opt.get()]
         else:
             argv = exe + ["review", str(out)]
         out.mkdir(parents=True, exist_ok=True)
+        if export_next[0] and kind == "video":
+            picked = []
+            if exp_jianpu.get():
+                picked.append("jianpu")
+            if exp_video.get():
+                picked.append("video")
+            if exp_record.get() and record.get().strip() and Path(record.get()).is_file():
+                picked.append("record")
+                argv += ["--record", record.get().strip()]
+            if exp_alpha.get():
+                picked.append("alpha")
+            argv += ["--export", ",".join(picked)]
+            if not exp_video.get():
+                argv.append("--no-video")
+            export_next[0] = False
+            export_was[0] = True
+            status.set("正在进行一键导出…")
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace",
                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
@@ -360,10 +463,19 @@ def start(initial=""):
                     "jianpu": "正在导出简谱图片…", "jianpu_pdf": "正在导出简谱 PDF…",
                     "alpha": "正在导出字幕通道视频…",
                     "record": "正在生成录音视频…",
+                    "preview": "正在渲染样式预览…",
+                    "export": "正在进行一键导出…",
                     "review": "正在打开本地校时页…"}[kind])
         if kind != "review":
             for button in gen_buttons:
                 button.configure(state="disabled")
+            for key in ("jianpu", "video", "recording"):
+                if key in open_map:
+                    open_map[key].configure(state="disabled")
+            lamp_key = {"jianpu_pdf": "jianpu", "record": "recording"}.get(kind, kind)
+            if lamp_key in badge_marks:
+                active_kinds.add(lamp_key)
+                badge_marks[lamp_key].configure(fg="#d9822b")
 
         def read_output():
             for line in proc.stdout:
@@ -404,12 +516,51 @@ def start(initial=""):
 
     row1 = stage_row("midi")
     make(row1, "生成动态谱（MIDI）", lambda: launch("midi"), "midi")
-    open_map["out"] = make(row1, "打开输出目录", lambda: open_path(resolve_out(), "输出目录还不存在，请先生成一次。"))
+
+    # 排版参数：去掉样式选择，只留字号/帧率/分辨率。
+    row_style = ttk.Frame(stages)
+    row_style.grid(row=6, column=0, sticky="w", pady=(6, 0))
+    ttk.Label(row_style, text="字号").pack(side="left")
+    ttk.Combobox(row_style, textvariable=font_size, values=("48", "52", "56", "60", "64", "72", "80"),
+                 state="readonly", width=4).pack(side="left", padx=(2, 10))
+    ttk.Label(row_style, text="帧率").pack(side="left")
+    ttk.Combobox(row_style, textvariable=fps_opt, values=("24", "25", "30", "50", "60"),
+                 state="readonly", width=4).pack(side="left", padx=(2, 10))
+    ttk.Label(row_style, text="分辨率").pack(side="left")
+    ttk.Combobox(row_style, textvariable=size_opt,
+                 values=("1920x1080", "1280x720", "2560x1440", "3840x2160"),
+                 state="readonly", width=10).pack(side="left", padx=(2, 10))
+
+    # 背景铺满 / 角标 / 样式预览 单独一行。
+    row_fit = ttk.Frame(stages)
+    row_fit.grid(row=7, column=0, sticky="w", pady=(4, 0))
+    ttk.Label(row_fit, text="铺满").pack(side="left")
+    ttk.Combobox(row_fit, textvariable=fit_opt,
+                 values=("铺满（裁切）", "完整（黑边）", "拉伸", "模糊铺底", "平铺"),
+                 state="readonly", width=10).pack(side="left", padx=(2, 12))
+    ttk.Checkbutton(row_fit, text="角标", variable=badge_opt).pack(side="left", padx=(0, 12))
+    preview_btn = make(row_fit, "样式预览", lambda: launch("preview"))
+
+    # 一键导出放在最下面，按钮放大。
+    row_export = ttk.Frame(stages)
+    row_export.grid(row=8, column=0, sticky="w", pady=(10, 4))
+    ttk.Style().configure("Big.TButton", font=("Microsoft YaHei UI", 11, "bold"), padding=(20, 8))
+    open_map["out"] = make(row_export, "打开输出目录",
+                           lambda: open_path(resolve_out(), "输出目录还不存在，请先生成一次。"))
+    open_map["song"] = make(row_export, "打开歌曲目录",
+                            lambda: open_path(Path(folder.get()).expanduser(), "请先选择歌曲文件夹。"))
+    for text, var in (("简谱", exp_jianpu), ("伴奏视频", exp_video),
+                      ("录音视频", exp_record), ("字幕通道", exp_alpha)):
+        ttk.Checkbutton(row_export, text=text, variable=var).pack(side="left", padx=(0, 8))
+    export_btn = ttk.Button(row_export, text="一键导出", style="Big.TButton",
+                            command=lambda: launch("export"))
+    export_btn.pack(side="left", padx=(12, 0))
+    gen_buttons.append(export_btn)
 
     row2 = stage_row("calibrated")
     make(row2, "试听与校时", lambda: launch("review"), "review")
-    calib_on = make(row2, "确认校准", lambda: set_calibrated(True))
-    calib_off = make(row2, "取消校准", lambda: set_calibrated(False))
+    calib_on = make(row2, "确认已校准", lambda: set_calibrated(True))
+    calib_off = make(row2, "取消已校准", lambda: set_calibrated(False))
 
     row3 = stage_row("jianpu")
     make(row3, "生成简谱图片", lambda: launch("jianpu"), "jianpu")
@@ -429,7 +580,6 @@ def start(initial=""):
     ttk.Label(row6, text="通道格式").pack(side="left", padx=(6, 2))
     ttk.Combobox(row6, textvariable=channel, values=("PNG 序列", "ProRes 4444", "VP9 预览"),
                  state="readonly", width=11).pack(side="left")
-    open_map["song"] = make(row6, "打开歌曲目录", lambda: open_path(Path(folder.get()).expanduser(), "请先选择歌曲文件夹。"))
 
     def set_calibrated(value):
         doc = resolve_out() / "notes.json"
@@ -497,6 +647,18 @@ def start(initial=""):
                         percent.set(f"{value}%")
                         if len(parts) > 2 and parts[2]:
                             status.set(parts[2])
+                            text = parts[2]
+                            step = ("jianpu" if "简谱" in text else
+                                    "alpha" if "PNG" in text or "透明通道" in text else
+                                    "recording" if "录音视频" in text else
+                                    "video" if "视频" in text else None)
+                            if step in badge_marks and step not in active_kinds:
+                                active_kinds.clear()
+                                active_kinds.add(step)
+                                try:
+                                    refresh_badges()
+                                except Exception:
+                                    pass
                     continue
                 log.configure(state="normal")
                 log.insert("end", item)
@@ -504,15 +666,24 @@ def start(initial=""):
                 log.configure(state="disabled")
             else:
                 action, code = item
+                active_kinds.clear()
+                if export_was[0]:
+                    export_was[0] = False
+                    if code == 0:
+                        messagebox.showinfo("一键导出", "一键导出完成")
                 done = {"midi": "动态谱已生成（notes.json / melody.mid / score.ass）。",
                         "video": "伴奏视频已生成。",
                         "jianpu": "简谱图片已导出。", "jianpu_pdf": "简谱 PDF 已导出。",
                         "alpha": "字幕通道视频已导出。",
                         "record": "录音视频已生成。",
-                        "review": "校时页已关闭。"}.get(action, "已完成。")
+                        "preview": "样式预览已生成。",
+                    "export": "一键导出完成（视频 / 简谱 / PNG 序列）。",
+                    "review": "校时页已关闭。"}.get(action, "已完成。")
                 progress.configure(value=100 if code == 0 else 0)
                 percent.set("100%" if code == 0 else "0%")
                 status.set(done if code == 0 else "操作未完成，请查看下方日志。")
+                if code == 0 and action == "preview":
+                    open_path(resolve_out() / "样式预览.png", "预览图还没生成。")
                 try:
                     refresh_badges()
                     sync_buttons()
@@ -527,9 +698,28 @@ def start(initial=""):
         else:
             window.after(120, poll)
     # 关闭窗口时结束试听服务；正在生成的进程继续运行，退出后才销毁窗口。
+    def last_path_file():
+        return Path(__file__).resolve().parent.parent / ".last.json"
+
+    def save_last():
+        try:
+            last_path_file().write_text(json.dumps({"folder": folder.get().strip()}), encoding="utf-8")
+        except OSError:
+            pass
+
+    def restore_last():
+        try:
+            saved = json.loads(last_path_file().read_text(encoding="utf-8")).get("folder", "")
+        except (OSError, ValueError):
+            return
+        if saved and Path(saved).is_dir():
+            folder.set(saved)
+            autofill()
+
     def close():
         nonlocal closing
         closing = True
+        save_last()
         window.withdraw()
         for kind, proc in workers.items():
             if kind == "review" and proc.poll() is None:
@@ -550,4 +740,5 @@ def start(initial=""):
     tick()
     sync_buttons()
     poll()
+    restore_last()
     window.mainloop()

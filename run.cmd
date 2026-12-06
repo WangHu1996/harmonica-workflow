@@ -8,8 +8,8 @@ if not exist "%PY%" set "PY=python"
 if not exist "%PYW%" set "PYW=pythonw"
 rem With arguments run the CLI in this console; without, start the Tk window via pythonw.
 if not "%~1"=="" (
-    "%PY%" "%~dp0harmonica.py" %*
+    "%PY%" "%~dp0src\harmonica.py" %*
     exit /b %errorlevel%
 )
-start "" "%PYW%" "%~dp0harmonica.py"
+start "" "%PYW%" "%~dp0src\harmonica.py"
 exit /b 0

@@ -27,7 +27,8 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
 @media(max-width:650px){.mixer{grid-template-columns:repeat(2,minmax(0,1fr))}body{padding:18px 12px}}
 </style>
 <header><h1>口琴谱校准</h1><div id="meta" class="muted">正在读取音轨…</div></header>
-<div class="bar"><strong id="calibState">状态：未校准</strong><button id="calibOn">确认已校准</button><button id="calibOff">取消校准</button></div>
+<div class="bar"><label>自动保存 <input id="autoSave" type="number" min="0" max="120" value="10" style="width:4em"> 分钟</label><label>保留备份 <input id="backupCount" type="number" min="1" max="200" value="20" style="width:4em"> 份</label><span class="muted">0 分钟 = 关闭自动保存</span></div>
+  <div class="bar"><strong id="calibState">状态：未校准</strong><button id="calibOn">确认已校准</button><button id="calibOff">取消校准</button></div>
   <fieldset id="workspace" disabled>
 <section aria-label="试听">
   <div class="bar">
