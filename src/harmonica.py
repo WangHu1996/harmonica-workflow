@@ -21,6 +21,9 @@ def main():
     parser = argparse.ArgumentParser(description="Offline numbered-notation karaoke for harmonica.")
     cmds = parser.add_subparsers(dest="action", required=True)
     workflow.register(cmds)
+    evaluate = cmds.add_parser("evaluate", help="compare automatic MIDI timing against calibrated songs")
+    evaluate.add_argument("folder", type=Path, help="包含各歌曲文件夹的目录，例如 local")
+    evaluate.add_argument("--save-profile", type=Path, help="用全部定稿拟合后写入指定 JSON")
     render = cmds.add_parser("render", help="edited notes.json -> ASS/MP4, without realigning")
     render.add_argument("json", type=Path)
     render.add_argument("--output", type=Path, help="default: score.ass next to notes.json")
@@ -64,6 +67,9 @@ def main():
     pre.add_argument("--background-video", type=Path)
     pre.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.action == "evaluate":
+        from evaluate_timing import evaluate_folder
+        return evaluate_folder(args.folder, args.save_profile)
     if args.action == "preview":
         from subtitles import preview as preview_frame
         data = read_json(args.json)

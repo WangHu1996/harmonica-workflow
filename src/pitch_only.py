@@ -408,7 +408,13 @@ def align_recordings(args, anchors, automatic=False):
     if getattr(args, "quantize", True):
         from quantize import quantize as snap
         phase = float(timing_metadata.get("beat_phase", 0.))
-        snap(notes, beat, phase)
+        applied = False
+        if automatic:
+            from rhythm_prior import apply_profile, load_profile
+            applied = apply_profile(notes, beat, phase, duration, analysis["beat_strength"], load_profile())
+            analysis["quantization_method"] = "calibrated_rhythm_prior" if applied else "eighth_beat"
+        if not applied:
+            snap(notes, beat, phase)
         timing_metadata["rhythm_zero"] = round(phase, 4)
         timing_metadata["meter"] = 4.0
     for note in notes:
