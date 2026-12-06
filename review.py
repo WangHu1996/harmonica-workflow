@@ -185,6 +185,8 @@ def serve(project, no_browser, original_override=None):
                         return self.send_json(409, {"error": "另一处已修改时间表，请刷新后重试。"})
                     data = json.loads(raw.decode("utf-8-sig"))
                     apply_grid(data, req["grid"])
+                    if "calibrated" in req:
+                        data["calibrated"] = bool(req["calibrated"])
                     if isinstance(req.get("notes"), list):
                         apply_structure(data, req["notes"], req.get("reviewed") or [])
                     else:

@@ -1,4 +1,5 @@
 """Small desktop entry point for a song folder. The CLI remains usable headlessly."""
+import json
 import os
 from pathlib import Path
 import queue
@@ -46,7 +47,7 @@ def start(initial=""):
     record = tk.StringVar()
     title = tk.StringVar()
     channel = tk.StringVar(value="PNG 序列")
-    pdf_opt = tk.BooleanVar(value=True)
+    pdf_opt = tk.BooleanVar(value=False)
     two_in_one = tk.BooleanVar(value=False)
     events = queue.Queue()
     workers = {}
@@ -93,11 +94,17 @@ def start(initial=""):
                  and p.suffix.lower() in workflow.AUDIO
                  and any(t in p.stem.lower() for t in ("录音", "record", "take", "演奏"))]
         record.set(str(takes[0]) if takes else "")
-        sync_record()
         note = "（原曲自带伴奏，已勾选纯音乐）" if single else ""
         status.set(f"已识别：{sheet.name}、{orig.name}{note}")
-        refresh_badges()
-        sync_buttons()
+        try:
+            refresh_badges()
+        except Exception as exc:
+            status.set(f"状态灯刷新失败：{type(exc).__name__}: {exc}")
+        try:
+            sync_record()
+            sync_buttons()
+        except Exception as exc:
+            status.set(f"已识别素材，但按钮状态刷新失败：{exc}")
 
     def row(label, var, kind, line, extra=None, after=None, browse=True):
         ttk.Label(pane, text=label).grid(row=line, column=0, sticky="w", pady=3)
@@ -175,6 +182,12 @@ def start(initial=""):
             actions[kind].configure(state="normal" if project else "disabled")
         take_ok = bool(record.get().strip()) and Path(record.get()).expanduser().is_file()
         actions["record"].configure(state="normal" if root_ok and take_ok else "disabled")
+        try:
+            calib = bool(json.loads((out / "notes.json").read_text(encoding="utf-8-sig")).get("calibrated"))
+        except (OSError, ValueError):
+            calib = False
+        calib_on.configure(state="normal" if project and not calib else "disabled")
+        calib_off.configure(state="normal" if project and calib else "disabled")
         pages = sorted(out.glob(f"{song_name()} 简谱_*.png"))
         has_sheet = bool(pages) or (out / f"{song_name()} 简谱.pdf").is_file()
         exists = {"video": (out / f"{song_name()} 伴奏视频.mp4").is_file(),
@@ -190,20 +203,23 @@ def start(initial=""):
             calib = bool(json.loads((out / "notes.json").read_text(encoding="utf-8-sig")).get("calibrated"))
         except (OSError, ValueError):
             calib = False
+        name = song_name()
         state = {
             "calibrated": calib,
             "midi": (out / "melody.mid").is_file(),
-            "jianpu": any(out.glob("简谱_*.png")),
-            "video": (out / "score.mp4").is_file(),
-            "alpha": (out / f"{song_name()} 透明通道.mov").is_file()
-                     or (out / f"{song_name()} 透明通道.webm").is_file()
-                     or (out / f"{song_name()} PNG序列").is_dir(),
+            "jianpu": bool(list(out.glob(f"{name} 简谱_*.png"))) or (out / f"{name} 简谱.pdf").is_file(),
+            "video": (out / f"{name} 伴奏视频.mp4").is_file(),
+            "recording": (out / f"{name} 录音视频.mp4").is_file(),
+            "alpha": (out / f"{name} 透明通道.mov").is_file()
+                     or (out / f"{name} 透明通道.webm").is_file()
+                     or (out / f"{name} PNG序列").is_dir(),
         }
-        names = {"calibrated": "已校准", "midi": "MIDI", "jianpu": "简谱",
-                 "video": "视频", "alpha": "字幕通道"}
+        names = {"calibrated": "校准", "midi": "MIDI", "jianpu": "简谱",
+                 "video": "伴奏视频", "recording": "录音视频", "alpha": "字幕通道"}
         for key, label in badge_marks.items():
-            label.configure(text=("● " if state[key] else "○ ") + names[key],
-                            foreground="#1f7a3f" if state[key] else "#999999")
+            ok = bool(state.get(key, False))
+            label.configure(text=("● " if ok else "○ ") + names.get(key, key),
+                            fg="#1f7a3f" if ok else "#999999")
 
     def set_default_out(_=None):
         if folder.get():
@@ -311,7 +327,7 @@ def start(initial=""):
                 argv += ["--original", original.get().strip()]
         elif kind in ("jianpu", "jianpu_pdf"):
             argv = exe + ["jianpu", str(out)]
-            if kind == "jianpu_pdf" or pdf_opt.get():
+            if kind == "jianpu_pdf":
                 argv.append("--pdf")
             if title.get().strip():
                 argv += ["--title", title.get().strip()]
@@ -357,25 +373,83 @@ def start(initial=""):
             events.put(("exit", (kind, proc.wait())))
         threading.Thread(target=read_output, daemon=True).start()
 
+    # 按工作流分六块：每块一行，顺序是 指示灯 → 操作按钮 → 打开按钮。
+    for frame in (badges, buttons, opens):
+        frame.destroy()
+    stages = ttk.Frame(pane)
+    stages.grid(row=9, column=0, columnspan=4, sticky="ew", pady=(4, 0))
     gen_buttons = []
     actions = {}
-    def add_button(text, kind):
-        button = ttk.Button(buttons, text=text, command=lambda: launch(kind))
+    open_map = {}
+    badge_marks = {}
+    order = ("midi", "calibrated", "jianpu", "video", "recording", "alpha")
+    titles = {"midi": "MIDI", "calibrated": "校准", "jianpu": "简谱",
+              "video": "伴奏视频", "recording": "录音视频", "alpha": "字幕通道"}
+
+    def stage_row(key):
+        frame = ttk.Frame(stages)
+        frame.grid(row=order.index(key), column=0, sticky="w", pady=1)
+        lamp = tk.Label(frame, text="○ " + titles[key], width=11, anchor="w")
+        lamp.pack(side="left")
+        badge_marks[key] = lamp
+        return frame
+
+    def make(frame, text, command, kind=None, state="normal"):
+        button = ttk.Button(frame, text=text, command=command, state=state)
         button.pack(side="left", padx=(0, 8))
-        gen_buttons.append(button)
-        actions[kind] = button
-    add_button("生成动态谱（MIDI）", "midi")
-    add_button("简谱图片", "jianpu")
-    add_button("简谱 PDF", "jianpu_pdf")
-    ttk.Checkbutton(buttons, text="导出 PDF", variable=pdf_opt).pack(side="left", padx=(0, 8))
-    add_button("生成伴奏视频", "video")
-    record_button = ttk.Button(buttons, text="生成录音视频", command=lambda: launch("record"), state="disabled")
-    record_button.pack(side="left", padx=(0, 8))
-    actions["record"] = record_button
-    add_button("导出字幕通道", "alpha")
-    ttk.Label(buttons, text="通道格式").pack(side="left")
-    ttk.Combobox(buttons, textvariable=channel, values=("PNG 序列", "ProRes 4444", "VP9 预览"),
+        if kind:
+            actions[kind] = button
+            gen_buttons.append(button)
+        return button
+
+    row1 = stage_row("midi")
+    make(row1, "生成动态谱（MIDI）", lambda: launch("midi"), "midi")
+    open_map["out"] = make(row1, "打开输出目录", lambda: open_path(resolve_out(), "输出目录还不存在，请先生成一次。"))
+
+    row2 = stage_row("calibrated")
+    make(row2, "试听与校时", lambda: launch("review"), "review")
+    calib_on = make(row2, "确认校准", lambda: set_calibrated(True))
+    calib_off = make(row2, "取消校准", lambda: set_calibrated(False))
+
+    row3 = stage_row("jianpu")
+    make(row3, "生成简谱图片", lambda: launch("jianpu"), "jianpu")
+    make(row3, "生成简谱 PDF", lambda: launch("jianpu_pdf"), "jianpu_pdf")
+    open_map["jianpu"] = make(row3, "打开简谱", lambda: open_jianpu())
+
+    row4 = stage_row("video")
+    make(row4, "生成伴奏视频", lambda: launch("video"), "video")
+    open_map["video"] = make(row4, "打开伴奏视频", lambda: open_video())
+
+    row5 = stage_row("recording")
+    make(row5, "生成录音视频", lambda: launch("record"), "record", state="disabled")
+    open_map["recording"] = make(row5, "打开录音视频", lambda: open_recording())
+
+    row6 = stage_row("alpha")
+    make(row6, "导出字幕通道", lambda: launch("alpha"), "alpha")
+    ttk.Label(row6, text="通道格式").pack(side="left", padx=(6, 2))
+    ttk.Combobox(row6, textvariable=channel, values=("PNG 序列", "ProRes 4444", "VP9 预览"),
                  state="readonly", width=11).pack(side="left")
+    open_map["song"] = make(row6, "打开歌曲目录", lambda: open_path(Path(folder.get()).expanduser(), "请先选择歌曲文件夹。"))
+
+    def set_calibrated(value):
+        doc = resolve_out() / "notes.json"
+        if not doc.is_file():
+            status.set("还没有工程，请先生成一次动态谱。")
+            return
+        try:
+            data = json.loads(doc.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            status.set(f"读取 notes.json 失败：{exc}")
+            return
+        data["calibrated"] = bool(value)
+        try:
+            workflow.write_json(doc, data)
+        except OSError as exc:
+            status.set(f"保存失败：{exc}")
+            return
+        refresh_badges()
+        sync_buttons()
+        status.set("已标记为已校准。" if value else "已取消校准标记。")
 
     def open_path(path, missing):
         if path.exists():
@@ -405,19 +479,6 @@ def start(initial=""):
         else:
             status.set("还没有简谱，请先点「生成简谱」。")
 
-    actions["review"] = ttk.Button(opens, text="试听与校时", command=lambda: launch("review"))
-    actions["review"].pack(side="left", padx=(0, 8))
-    open_map = {}
-    for key, text, command in (
-        ("video", "打开伴奏视频", open_video),
-        ("recording", "打开录音视频", open_recording),
-        ("jianpu", "打开简谱", open_jianpu),
-        ("out", "打开输出目录", lambda: open_path(resolve_out(), "输出目录还不存在，请先生成一次。")),
-        ("song", "打开歌曲目录", lambda: open_path(Path(folder.get()).expanduser(), "请先选择歌曲文件夹。")),
-    ):
-        button = ttk.Button(opens, text=text, command=command)
-        button.pack(side="left", padx=(0, 8))
-        open_map[key] = button
 
     # 取出日志、进度与退出码；Tk 控件统一由界面线程更新。
     def poll():
@@ -443,23 +504,24 @@ def start(initial=""):
                 log.configure(state="disabled")
             else:
                 action, code = item
-                if not busy():
+                done = {"midi": "动态谱已生成（notes.json / melody.mid / score.ass）。",
+                        "video": "伴奏视频已生成。",
+                        "jianpu": "简谱图片已导出。", "jianpu_pdf": "简谱 PDF 已导出。",
+                        "alpha": "字幕通道视频已导出。",
+                        "record": "录音视频已生成。",
+                        "review": "校时页已关闭。"}.get(action, "已完成。")
+                progress.configure(value=100 if code == 0 else 0)
+                percent.set("100%" if code == 0 else "0%")
+                status.set(done if code == 0 else "操作未完成，请查看下方日志。")
+                try:
+                    refresh_badges()
+                    sync_buttons()
+                except Exception as exc:  # 状态灯出错也不能挡住按钮恢复
                     for button in gen_buttons:
                         button.configure(state="normal")
-                refresh_badges()
-                sync_buttons()
-                if code == 0:
-                    progress.configure(value=100)
-                    percent.set("100%")
-                    done = {"midi": "动态谱已生成（notes.json / melody.mid / score.ass）。",
-                            "video": "伴奏视频已生成。",
-                            "jianpu": "简谱图片已导出。", "jianpu_pdf": "简谱 PDF 已导出。",
-                            "alpha": "字幕通道视频已导出（score_alpha.mov / .webm）。",
-                            "record": "录音视频已生成（score_recording.mp4）。",
-                            "review": "校时页已关闭。"}[action]
-                    status.set(done)
-                else:
-                    status.set("操作未完成，请查看下方日志。")
+                    log.configure(state="normal")
+                    log.insert("end", f"[界面刷新失败] {exc}\n")
+                    log.configure(state="disabled")
         if closing and all(proc.poll() is not None for proc in workers.values()):
             window.destroy()
         else:
@@ -473,6 +535,19 @@ def start(initial=""):
             if kind == "review" and proc.poll() is None:
                 proc.terminate()
     window.protocol("WM_DELETE_WINDOW", close)
+
+    def tick():
+        # 校时页里改完校准状态后，主窗口的灯也能在几秒内跟上。
+        try:
+            refresh_badges()
+        except Exception as exc:
+            log.configure(state="normal")
+            log.insert("end", f"[状态灯刷新失败] {type(exc).__name__}: {exc}\n")
+            log.see("end")
+            log.configure(state="disabled")
+        window.after(3000, tick)
+
+    tick()
     sync_buttons()
     poll()
     window.mainloop()

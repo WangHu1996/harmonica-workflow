@@ -27,7 +27,8 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
 @media(max-width:650px){.mixer{grid-template-columns:repeat(2,minmax(0,1fr))}body{padding:18px 12px}}
 </style>
 <header><h1>口琴谱校准</h1><div id="meta" class="muted">正在读取音轨…</div></header>
-<fieldset id="workspace" disabled>
+<div class="bar"><strong id="calibState">状态：未校准</strong><button id="calibOn">确认已校准</button><button id="calibOff">取消校准</button></div>
+  <fieldset id="workspace" disabled>
 <section aria-label="试听">
   <div class="bar">
     <button id="play" class="strong">播放</button><button id="listen">试听本句</button><button id="single">试听此音</button>
@@ -76,7 +77,7 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
     <div class="bar"><button id="arm">开始打点</button><button id="tap" disabled>打点 T</button><button id="finish" disabled>采用已打的点</button><button id="cancel" disabled>取消</button></div>
     </details>
   </div>
-  <div class="bar"><button id="save" class="strong" disabled>保存校时</button><button id="markCalibrated">确认已校准</button><button id="midi">下载标准节奏 MIDI</button><button id="undo" disabled>撤销</button><button id="redo" disabled>重做</button></div>
+  <div class="bar"><button id="save" class="strong" disabled>保存校时</button><button id="midi">下载标准节奏 MIDI</button><button id="undo" disabled>撤销</button><button id="redo" disabled>重做</button></div>
   <p id="status" role="status"></p>
 </section>
 <section aria-label="节拍与对齐">

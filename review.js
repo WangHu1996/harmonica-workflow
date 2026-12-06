@@ -19,6 +19,7 @@ let playRequest = 0;
 let midiCache = null;
 let structureVersion = 0;
 let redoStack = [];
+let pendingCalib = null;
 let drag = null;
 let zoomX = 1, zoomY = 1;
 // 自由视图：平移后固定一个时间窗，不再跟着当前乐句；选句或「回到本句」时清空。
@@ -86,6 +87,15 @@ function midiEvents() {
 // 增删音后让 MIDI 预览跟着重算，不用再点一次才刷新。
 function refreshMidi() {
   midiEvents().then(() => { showMidiLength(); draw(); }).catch(() => {});
+}
+
+// 顶部校准状态：页面里一改就同步，保存后也会按服务端的值刷新。
+function updateCalib() {
+  const ok = !!data.calibrated;
+  el('calibState').textContent = ok ? '状态：已校准' : '状态：未校准';
+  el('calibState').style.color = ok ? '#1f7a3f' : '#a15c00';
+  el('calibOn').disabled = ok;
+  el('calibOff').disabled = !ok;
 }
 
 function showMidiLength() {
@@ -549,6 +559,7 @@ function choose(i, seekThere = true) {
   row = ranges.findIndex(items => items.includes(i));
   if (seekThere) seek(data.notes[i].start, false);
   renderControls();
+  updateCalib();
 }
 
 function stop() {
@@ -929,7 +940,7 @@ async function saveOrExport(path) {
   } else {
     body.changes = edits;
   }
-  if (markCalibrated) body.calibrated = true;
+  if (pendingCalib !== null) body.calibrated = pendingCalib;
   try {
     const response = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Review-Key':token},
       body:JSON.stringify(body)});
@@ -946,6 +957,8 @@ async function saveOrExport(path) {
       revision = (await response.json()).revision;
       edits.forEach(c => reviewed.add(c.note));
       structureDirty = false;
+      if (pendingCalib !== null) { data.calibrated = pendingCalib; pendingCalib = null; }
+      updateCalib();
       baseline = capture();
       savedGrid = {...grid};
       history = [];
@@ -1177,6 +1190,15 @@ function bind() {
   el('confirm').onclick = () => edit(()=>reviewed.add(selected+1));
   el('confirmRow').onclick = () => edit(()=>ranges[row].forEach(i=>reviewed.add(i+1)));
   el('insertNote').onclick = insertNote;
+  el('calibOn').onclick = () => {
+    data.calibrated = true; updateCalib();
+    pendingCalib = true; saveOrExport('/save');
+  };
+  el('calibOff').onclick = () => {
+    data.calibrated = false; updateCalib();
+    pendingCalib = false; saveOrExport('/save');
+  };
+  updateCalib();
   el('deleteSel').onclick = deletePicked;
   el('duplicateSel').onclick = duplicatePicked;
   el('undo').onclick = () => {
