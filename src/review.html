@@ -17,14 +17,14 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
 .mixer input{grid-column:1 / -1;width:100%}.mixer output{font-variant-numeric:tabular-nums}
 .notes button{min-width:2.4em;font-weight:650;font-size:1.12em}.notes button[aria-pressed=true]{outline:2px solid #244f63}
 .notes button.sounding{background:#f5d46b}
-.phrase-panel{margin:12px 0;padding:9px 11px 4px;border:1px solid #d6ddd9;border-radius:8px;background:#f8faf9}
+.phrase-panel{margin:12px 0;padding:9px 11px 10px;border:1px solid #d6ddd9;border-radius:8px;background:#f8faf9}
 .phrase-heading{justify-content:space-between;margin-top:0}
 .phrase-actions,.phrase-summary{display:flex;align-items:center;gap:9px}
 .phrase-actions button{white-space:nowrap}
 .phrase-templates{border-top:1px solid #d6ddd9;padding-top:8px}
 .phrase-templates select{min-width:8.5em;max-width:100%}
 .phrase-templates .remove-template{color:#8a3832}
-.transport{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px;margin:9px 0 11px}
+.transport{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px;margin:9px 0 3px}
 .song-timeline{--thumb:16px;display:grid;gap:6px;min-width:0}
 .phrase-timeline{position:relative;height:32px;margin-inline:calc(var(--thumb)/2);border-radius:5px;background:#f3f6f6}
 .phrase-timeline button{position:absolute;inset-block:0;left:var(--phrase-start);width:var(--phrase-width);min-width:0;overflow:hidden;padding:0;border:0;border-radius:5px;color:#63471e;background:#fff1d8;box-shadow:inset 0 0 0 1px #dbbd86;white-space:nowrap;font-size:.86rem}
@@ -43,6 +43,7 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
 .muted{color:#4b5e6a;font-size:.91rem}.clock{font-variant-numeric:tabular-nums;min-width:80px;line-height:20px;text-align:right}
 input[type=number]{width:6.4em}input[type=range]{padding:0}input[type=checkbox]{vertical-align:middle}
 #timeline{display:block;width:100%;height:172px;background:#f3f6f6;border-radius:6px;cursor:crosshair;touch-action:none}
+.timeline-toolbar{margin:6px 0 0}
 .timeline-modes{display:inline-flex;padding:3px;gap:2px;background:#edf2f3;border-radius:7px}
 .timeline-modes button{padding:.28em .7em;border-color:transparent;background:transparent}
 .timeline-modes button[aria-pressed=true]{border-color:#c6d4d8;background:#fff;color:#244f63;font-weight:650}
@@ -80,6 +81,12 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
       <div class="phrase-summary muted"><span id="phraseProgress" aria-live="polite"></span>
         <span class="phrase-key">待确认</span><span class="phrase-key confirmed">已确认</span></div>
     </div>
+    <div class="bar phrase-templates">
+      <label for="templates">节奏模板</label><select id="templates"></select>
+      <button id="saveTemplate" title="把当前乐句的节奏存为模板">存为模板</button>
+      <button id="applyTemplate" title="把模板节奏套到当前乐句（保留音高）" disabled>套用模板</button>
+      <button id="deleteTemplate" class="remove-template" title="删除当前选中的模板" disabled>删除模板</button>
+    </div>
     <div class="transport">
       <div class="song-timeline">
         <nav id="phraseTimeline" class="phrase-timeline" aria-label="跳转到乐句开头"></nav>
@@ -87,21 +94,15 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
       </div>
       <output id="position" class="clock"></output>
     </div>
-    <div class="bar phrase-templates">
-      <label for="templates">节奏模板</label><select id="templates"></select>
-      <button id="saveTemplate" title="把当前乐句的节奏存为模板">存为模板</button>
-      <button id="applyTemplate" title="把模板节奏套到当前乐句（保留音高）" disabled>套用模板</button>
-      <button id="deleteTemplate" class="remove-template" title="删除当前选中的模板" disabled>删除模板</button>
+    <canvas id="timeline" tabindex="0" aria-label="本句波形、拍点及音符" aria-describedby="timelineHelp"></canvas>
+    <div class="bar timeline-toolbar">
+      <div class="timeline-modes" role="group" aria-label="音符视图">
+        <button type="button" id="rhythmView" aria-pressed="true" aria-controls="timeline">节奏</button>
+        <button type="button" id="pitchView" aria-pressed="false" aria-controls="timeline">音高</button>
+      </div>
+      <span id="timelineHelp" class="muted">横拖音块改起音，拖右边缘改时值。</span>
     </div>
   </div>
-  <div class="bar">
-    <div class="timeline-modes" role="group" aria-label="音符视图">
-      <button type="button" id="rhythmView" aria-pressed="true" aria-controls="timeline">节奏</button>
-      <button type="button" id="pitchView" aria-pressed="false" aria-controls="timeline">音高</button>
-    </div>
-    <span id="timelineHelp" class="muted">横拖音块改起音，拖右边缘改时值。</span>
-  </div>
-  <canvas id="timeline" tabindex="0" aria-label="本句波形、拍点及音符" aria-describedby="timelineHelp"></canvas>
   <div class="bar zoombar" aria-label="缩放">
     <span class="zoomgroup">时间轴 <button type="button" id="zoomOut" title="缩小（Ctrl+滚轮）">−</button><output id="zoomLabel">1.0×</output><button type="button" id="zoomIn" title="放大（Ctrl+滚轮）">+</button></span>
     <span class="zoomgroup">纵向 <button type="button" id="heightOut" title="变矮（Shift+滚轮）">−</button><output id="heightLabel">100%</output><button type="button" id="heightIn" title="变高（Shift+滚轮）">+</button></span>
