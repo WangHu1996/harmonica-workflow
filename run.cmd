@@ -6,7 +6,7 @@ set "PY=%~dp0.venv\Scripts\python.exe"
 set "PYW=%~dp0.venv\Scripts\pythonw.exe"
 if not exist "%PY%" set "PY=python"
 if not exist "%PYW%" set "PYW=pythonw"
-rem With arguments run the CLI in this console; without, start the Tk window via pythonw.
+rem With arguments run the CLI in this console; without, start the browser workbench via pythonw.
 if not "%~1"=="" (
     "%PY%" "%~dp0src\harmonica.py" %*
     exit /b %errorlevel%

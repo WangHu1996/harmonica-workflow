@@ -1,0 +1,345 @@
+'use strict';
+
+const el = id => document.getElementById(id);
+const onExport = location.pathname === '/export';
+const jobs = {
+  midi: '生成 MIDI', csv: '导出 CSV', preview: '样式预览', sheet_png: '导出简谱 PNG',
+  sheet: '导出简谱', video: '导出伴奏视频', record: '导出录音视频',
+  alpha: '导出透明字幕', export: '一键导出'
+};
+const jobButtons = [...document.querySelectorAll('[data-job]')];
+const exportChecks = [...document.querySelectorAll('[name=export]')];
+const dirKinds = new Set(['folder', 'out']);
+const picker = el('picker');
+let state;
+let acting = false;
+let closed = false;
+let polling = false;
+let pickerKind;
+let listing;
+let browseVersion = 0;
+let previousBacking = '';
+let fileListKey;
+
+el('projectView').hidden = onExport;
+el('exportView').hidden = !onExport;
+el(onExport ? 'exportTab' : 'projectTab').setAttribute('aria-current', 'page');
+document.title = `口琴动态谱 · ${onExport ? '导出' : '工程'}`;
+
+async function request(route, body) {
+  const options = body === undefined ? {} : {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Studio-Key': state.key},
+    body: JSON.stringify(body)
+  };
+  const result = await fetch('/studio/' + route, options);
+  const data = await result.json();
+  if (!result.ok) throw new Error(data.error || '操作失败。');
+  return data;
+}
+
+function showError(message) {
+  el('error').textContent = message;
+  el('error').hidden = !message;
+}
+
+function applyForm() {
+  for (const [key, value] of Object.entries(state.fields)) el(key).value = value;
+  for (const [key, value] of Object.entries(state.settings)) {
+    if (key === 'badge') el(key).checked = value;
+    else el(key).value = value;
+  }
+  el('singleTrack').checked = Boolean(state.fields.original && state.fields.original === state.fields.backing);
+  previousBacking = el('singleTrack').checked ? '' : state.fields.backing;
+}
+
+function config() {
+  const fields = {};
+  for (const key of Object.keys(state.fields)) fields[key] = el(key).value.trim();
+  fields.folder = state.fields.folder;
+  if (el('singleTrack').checked) fields.backing = fields.original;
+  const settings = {};
+  for (const key of Object.keys(state.settings)) settings[key] = el(key).value;
+  settings.font_size = el('font_size').valueAsNumber;
+  settings.fps = Number(settings.fps);
+  settings.badge = el('badge').checked;
+  return {fields, settings};
+}
+
+function selectedExports() {
+  return exportChecks.filter(input => input.checked && !input.disabled).map(input => input.value);
+}
+
+function setLink(id, href) {
+  const link = el(id);
+  if (href) {
+    link.href = href;
+    link.removeAttribute('aria-disabled');
+  } else {
+    link.removeAttribute('href');
+    link.setAttribute('aria-disabled', 'true');
+  }
+}
+
+function renderFiles() {
+  const key = JSON.stringify([state.fields.out, state.files, state.job?.running]);
+  if (key === fileListKey) return;
+  fileListKey = key;
+  el('emptyFiles').hidden = state.files.length > 0;
+  const rows = state.files.map(file => {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = file.name;
+    const action = document.createElement(file.directory ? 'button' : 'a');
+    if (file.directory) {
+      action.textContent = '打开';
+      action.disabled = Boolean(state.job?.running);
+      action.onclick = () => perform(async () => {
+        state = await request('show-folder', {kind: 'artifact', name: file.name});
+      });
+    } else {
+      action.textContent = '下载';
+      action.href = file.href;
+      action.download = file.name;
+      action.setAttribute('aria-label', '下载 ' + file.name);
+    }
+    row.append(name, action);
+    return row;
+  });
+  el('files').replaceChildren(...rows);
+  const preview = state.files.find(file => file.name === '样式预览.png');
+  if (preview) el('preview').src = preview.href + '&v=' + preview.modified;
+  else el('preview').removeAttribute('src');
+  el('preview').hidden = !preview;
+}
+
+function render() {
+  if (!state) return;
+  const {ready, midi, calibrated, review, practice, job, folder_exists, out_exists, record_exists} = state;
+  const busy = closed || acting || Boolean(job?.running);
+  const changedOut = el('out').value.trim() !== state.fields.out;
+  el('projectFields').disabled = busy;
+  el('openProject').disabled = !el('folder').value.trim();
+  el('applyOut').disabled = !changedOut;
+  el('backing').disabled = el('singleTrack').checked;
+  document.querySelector('[data-browse=backing]').disabled = el('singleTrack').checked;
+  el('exportOptions').disabled = busy || !ready;
+  el('exportTasks').disabled = busy || !ready;
+  el('exportHint').hidden = ready;
+  el('exportSong').textContent = state.fields.title;
+  el('midiState').textContent = changedOut ? '输出目录待应用' : !midi ? '尚未生成' :
+    calibrated ? '整曲已校准' : '已生成，待校准';
+  for (const id of ['reviewTab', 'reviewAction']) setLink(id, busy || changedOut ? null : review);
+  for (const id of ['practiceTab', 'practiceAction']) setLink(id, busy || changedOut ? null : practice);
+  exportChecks.find(input => input.value === 'record').disabled = !record_exists;
+  for (const button of jobButtons) {
+    const name = button.dataset.job;
+    button.disabled = busy || (name === 'midi' ? !folder_exists :
+      !ready || changedOut || (name === 'record' && !record_exists) ||
+      (name === 'export' && !selectedExports().length));
+  }
+  el('showOut').disabled = busy || changedOut || !out_exists;
+  el('showSong').disabled = busy || !folder_exists;
+  el('quit').disabled = busy;
+  el('task').hidden = !job;
+  if (job) {
+    el('taskTitle').textContent = jobs[job.kind];
+    el('progress').value = job.progress;
+    el('percent').textContent = job.progress + '%';
+    el('taskMessage').textContent = job.error || job.message;
+    el('taskMessage').classList.toggle('error', Boolean(job.error));
+    const logs = job.logs.join('\n');
+    if (el('logs').textContent !== logs) el('logs').textContent = logs;
+    el('logBox').hidden = !logs;
+  }
+  if (!job?.running) renderFiles();
+}
+
+async function perform(action) {
+  if (!state || acting || closed || state.job?.running) return;
+  acting = true;
+  showError('');
+  render();
+  try {
+    await action();
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    acting = false;
+    render();
+  }
+}
+
+async function refresh() {
+  if (closed || acting || polling) return;
+  polling = true;
+  const previous = state;
+  try {
+    const next = await request('state');
+    if (acting || state !== previous) return;
+    state = next;
+    if (!previous || previous.fields.folder !== next.fields.folder || previous.fields.out !== next.fields.out) {
+      applyForm();
+    }
+    render();
+  } catch (error) {
+    showError('无法连接本地工作台。');
+  } finally {
+    polling = false;
+  }
+}
+
+function openProject(folder) {
+  return perform(async () => {
+    state = await request('open', {folder});
+    applyForm();
+  });
+}
+
+async function saveConfig() {
+  const values = config();
+  if (JSON.stringify(values.fields) !== JSON.stringify(state.fields) ||
+      JSON.stringify(values.settings) !== JSON.stringify(state.settings)) {
+    state = await request('config', values);
+    el('out').value = state.fields.out;
+  }
+}
+
+function startJob(kind) {
+  const values = config();
+  const selected = selectedExports();
+  if (kind === 'midi' && state.ready && values.fields.out === state.fields.out &&
+      !confirm('此目录已有时间表。是否重新生成 MIDI？')) return;
+  if (kind === 'export' && !state.calibrated &&
+      !confirm('整曲尚未确认校准。是否导出当前保存的版本？')) return;
+  const title = (values.fields.title || state.fields.title).replace(/[\\/:*?"<>|]/g, '').trim() || '未命名';
+  const targets = {
+    video: title + ' 伴奏视频.mp4', record: title + ' 录音视频.mp4',
+    alpha: values.settings.channel === 'png' ? title + ' PNG序列' :
+      title + ' 透明通道.' + values.settings.channel
+  };
+  if (targets[kind] && state.files.some(file => file.name === targets[kind]) &&
+      !confirm('已存在 ' + targets[kind] + '。是否重新导出并覆盖？')) return;
+  if (!el('font_size').checkValidity()) {
+    showError('请输入 18 到 120 之间的字号。');
+    el('font_size').reportValidity();
+    return;
+  }
+  perform(async () => {
+    state = await request('job', {...values, kind, selected});
+    el('out').value = state.fields.out;
+  });
+}
+
+async function browse(directory) {
+  const version = ++browseVersion;
+  const pathInput = el('pickerPath');
+  pathInput.value = directory;
+  el('pickerMessage').textContent = '正在读取目录…';
+  el('chooseDir').disabled = true;
+  el('pickerParent').disabled = true;
+  el('pickerList').replaceChildren();
+  try {
+    const result = await request('browse', {kind: pickerKind, directory});
+    if (version !== browseVersion || !picker.open) return;
+    listing = result;
+    if (pathInput.value === directory) pathInput.value = result.directory;
+    el('pickerParent').disabled = result.parent === result.directory;
+    el('chooseDir').disabled = false;
+    el('pickerMessage').textContent = result.entries.length ? '' : '此目录没有可选项目。';
+    el('pickerList').replaceChildren(...result.entries.map(entry => {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.textContent = entry.name + (entry.directory ? ' /' : '');
+      button.onclick = () => entry.directory ? browse(entry.path) : choose(entry.path);
+      row.append(button);
+      return row;
+    }));
+  } catch (error) {
+    if (version === browseVersion && picker.open) el('pickerMessage').textContent = error.message;
+  }
+}
+
+function choose(path) {
+  const kind = pickerKind;
+  picker.close();
+  el(kind).value = path;
+  if (kind === 'folder') openProject(path);
+  else if (kind === 'out') perform(saveConfig);
+  else {
+    if (kind === 'original' && el('singleTrack').checked) el('backing').value = path;
+    render();
+  }
+}
+
+for (const button of document.querySelectorAll('[data-browse]')) {
+  button.onclick = () => {
+    pickerKind = button.dataset.browse;
+    const label = document.querySelector(`label[for="${pickerKind}"]`).textContent;
+    el('pickerTitle').textContent = '选择' + label;
+    el('chooseDir').hidden = !dirKinds.has(pickerKind);
+    el('pickerList').replaceChildren();
+    picker.showModal();
+    const path = el(pickerKind).value.trim();
+    browse(pickerKind === 'folder' ? path || state.fields.folder : state.fields.folder || path);
+  };
+}
+el('closePicker').onclick = () => picker.close();
+el('pickerForm').onsubmit = event => {
+  event.preventDefault();
+  browse(el('pickerPath').value.trim());
+};
+el('pickerParent').onclick = () => browse(listing.parent);
+el('pickerHome').onclick = () => browse('');
+el('chooseDir').onclick = () => choose(listing.directory);
+el('folder').oninput = render;
+el('out').oninput = render;
+el('openProject').onclick = () => openProject(el('folder').value);
+el('applyOut').onclick = () => perform(saveConfig);
+el('folder').onkeydown = event => { if (event.key === 'Enter') el('openProject').click(); };
+el('out').onkeydown = event => { if (event.key === 'Enter') el('applyOut').click(); };
+el('singleTrack').onchange = () => {
+  if (el('singleTrack').checked) {
+    previousBacking = el('backing').value;
+    el('backing').value = el('original').value;
+  } else {
+    el('backing').value = previousBacking;
+  }
+  render();
+};
+el('original').oninput = () => {
+  if (el('singleTrack').checked) el('backing').value = el('original').value;
+};
+el('style').onchange = () => {
+  el('font_size').value = {'默认': 60, '大字': 72, '紧凑': 52, '靠下': 62}[el('style').value];
+};
+for (const input of exportChecks) input.onchange = render;
+for (const button of jobButtons) button.onclick = () => startJob(button.dataset.job);
+el('showOut').onclick = () => perform(async () => {
+  state = await request('show-folder', {kind: 'out'});
+});
+el('showSong').onclick = () => perform(async () => {
+  state = await request('show-folder', {kind: 'folder'});
+});
+el('quit').onclick = () => perform(async () => {
+  await request('quit', {});
+  closed = true;
+  showError('本地工作台已停止，可以关闭此页面。');
+});
+for (const id of ['projectTab', 'reviewTab', 'practiceTab', 'exportTab', 'reviewAction', 'practiceAction']) {
+  el(id).addEventListener('click', event => {
+    const url = event.currentTarget.href;
+    if (!url || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+        event.currentTarget.getAttribute('aria-current') === 'page') return;
+    if (!state || state.job?.running) return;
+    event.preventDefault();
+    perform(async () => {
+      await saveConfig();
+      location.assign(url);
+    });
+  });
+}
+addEventListener('pageshow', refresh);
+addEventListener('focus', refresh);
+setInterval(refresh, 900);
+refresh();

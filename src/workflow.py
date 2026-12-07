@@ -56,7 +56,7 @@ def _log(text):
 
 
 def _progress(percent, text=""):
-    # 桌面窗口按行读取这段进度；同时写进工程的 run.log。
+    # 网页工作台按行读取这段进度；同时写进工程的 run.log。
     _log(f"{int(percent)}% {text}".rstrip())
     print(f"PROGRESS {int(percent)} {text}".rstrip(), flush=True)
 

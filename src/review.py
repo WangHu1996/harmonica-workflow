@@ -4,12 +4,14 @@ import json
 import math
 import re
 import secrets
+import subprocess
 import threading
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from project import calibration_state, compact_note, compact_project, notes_by_phrase
+from local_web import LocalHandler
 from review_audio import (DEFAULT_MIDI_PROGRAM, MIDI_TONES, audio_for_review, midi_bytes,
                           playback_grid, standard_midi, wav_bytes)
 from subtitles import make_ass
@@ -162,26 +164,38 @@ def practice_score(data):
     return [dict(id=phrase, notes=notes) for phrase, notes in phrases.items()]
 
 
-def serve(project, no_browser, original_override=None, *, practice=False):
+def build_handler(project, original_override=None, *, studio=False):
     doc = (project / "notes.json" if project.is_dir() else project).resolve()
     initial = json.loads(doc.read_text(encoding="utf-8-sig"))
     target = (doc.parent / initial["backing"]).resolve()
     original = (original_override or doc.parent / initial.get("original", initial["backing"])).resolve()
     # 保存需要本次会话的 token，以及页面读入工程时的文件版本。
     token = secrets.token_urlsafe(24)
-    lock = threading.Lock()
+    lock = threading.RLock()
     static = {route: (Path(__file__).with_name(name).read_bytes(), mime) for route, name, mime in (
         ("/", "review.html", "text/html; charset=utf-8"),
         ("/practice", "practice.html", "text/html; charset=utf-8"),
         ("/review.js", "review.js", "text/javascript; charset=utf-8"),
         ("/practice.js", "practice.js", "text/javascript; charset=utf-8"),
         ("/midi-sample.js", "midi-sample.js", "text/javascript; charset=utf-8"),
+        ("/web-ui.css", "web-ui.css", "text/css; charset=utf-8"),
     )}
-    soundtrack, reference, origin, kind = audio_for_review(initial, original, target)
-    initial_grid = playback_grid(initial, soundtrack)
-    audio = {"/soundtrack": wav_bytes(soundtrack)}
-    if reference is not None:
-        audio["/original"] = wav_bytes(reference)
+    if studio:
+        for route in ("/", "/practice"):
+            html, mime = static[route]
+            static[route] = html.replace(b' data-studio hidden', b' data-studio'), mime
+    audio = None
+
+    def review_audio():
+        nonlocal audio
+        with lock:
+            if audio is None:
+                soundtrack, reference, origin, kind = audio_for_review(initial, original, target)
+                tracks = {"/soundtrack": wav_bytes(soundtrack)}
+                if reference is not None:
+                    tracks["/original"] = wav_bytes(reference)
+                audio = tracks, playback_grid(initial, soundtrack), origin, kind
+            return audio
     mixer_settings = doc.with_name("review-mixer.json")
     midi_file = doc.with_name("melody.mid")
     tones = [dict(program=program, label=label, sustain=sustain) for program, label, sustain in MIDI_TONES]
@@ -190,6 +204,7 @@ def serve(project, no_browser, original_override=None, *, practice=False):
     tone_assets = {f"/midi-tone/{program}": tone_folder / f"{program}.mp3" for program in tone_programs}
 
     def project_grid(data):
+        _, initial_grid, _, _ = review_audio()
         grid = dict(initial_grid, adjustment=data.get("review_sync_seconds", 0.))
         if "beat_phase" in data:
             grid.update(phase=data["beat_phase"], bpm=60/data["beat_seconds"])
@@ -203,44 +218,36 @@ def serve(project, no_browser, original_override=None, *, practice=False):
         except (OSError, ValueError, KeyError, TypeError):
             return {}
 
-    class Handler(BaseHTTPRequestHandler):
-        def reply(self, status, mime, body, filename=None):
-            self.send_response(status)
-            self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            if filename:
-                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-            self.end_headers()
-            try:
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-
-        def send_json(self, status, obj):
-            self.reply(status, "application/json; charset=utf-8", json.dumps(obj).encode())
-
+    class Handler(LocalHandler):
         # 根路径返回本地页面，/project 返回时间表与版本，/soundtrack 和可选的 /original 供试听。
         def do_GET(self):
-            if self.headers.get("Host") != host:
+            if not self.valid_host():
                 return self.send_error(403)
             if self.path in static:
                 body, mime = static[self.path]
                 return self.reply(200, mime, body)
-            if self.path in audio:
-                return self.reply(200, "audio/wav", audio[self.path])
+            if self.path in ("/soundtrack", "/original"):
+                try:
+                    tracks, _, _, _ = review_audio()
+                    return self.reply(200, "audio/wav", tracks[self.path])
+                except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+                    return self.send_json(400, {"error": str(exc)})
             if self.path in tone_assets:
                 try:
                     return self.reply(200, "audio/mpeg", tone_assets[self.path].read_bytes())
                 except OSError:
                     return self.send_error(404)
             if self.path == "/project":
-                raw = doc.read_bytes()
-                project_data = compact_project(json.loads(raw.decode("utf-8-sig")))
-                return self.send_json(200, dict(project=project_data, grid=project_grid(project_data), origin=origin, alignment=kind,
-                                      mixer=read_mixer(), midi_tones=tones, default_midi_program=DEFAULT_MIDI_PROGRAM,
-                                      has_midi=midi_file.is_file(),
-                                      revision=hashlib.sha256(raw).hexdigest(), token=token))
+                try:
+                    _, _, origin, kind = review_audio()
+                    raw = doc.read_bytes()
+                    project_data = compact_project(json.loads(raw.decode("utf-8-sig")))
+                    return self.send_json(200, dict(project=project_data, grid=project_grid(project_data), origin=origin, alignment=kind,
+                                          mixer=read_mixer(), midi_tones=tones, default_midi_program=DEFAULT_MIDI_PROGRAM,
+                                          has_midi=midi_file.is_file(),
+                                          revision=hashlib.sha256(raw).hexdigest(), token=token))
+                except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+                    return self.send_json(400, {"error": str(exc)})
             if self.path == "/practice-score":
                 try:
                     with lock, project_lock(doc.parent):
@@ -259,7 +266,7 @@ def serve(project, no_browser, original_override=None, *, practice=False):
             self.send_error(404)
 
         def do_POST(self):
-            if self.path not in ("/save", "/midi", "/midi-preview", "/mixer") or self.headers.get("Host") != host or self.headers.get("X-Review-Key") != token:
+            if self.path not in ("/save", "/midi", "/midi-preview", "/mixer") or not self.valid_host() or self.headers.get("X-Review-Key") != token:
                 return self.send_error(403)
             try:
                 size = int(self.headers.get("Content-Length", "0"))
@@ -315,11 +322,12 @@ def serve(project, no_browser, original_override=None, *, practice=False):
             except (ValueError, KeyError, TypeError, OSError, IndexError) as exc:
                 self.send_json(400, {"error": str(exc)})
 
-        def log_message(self, *args):
-            pass
+    return Handler
 
+
+def serve(project, no_browser, original_override=None, *, practice=False):
     # 绑定回环地址并由操作系统分配可用端口；终端打印的地址只用于本次校时。
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), build_handler(project, original_override)) as server:
         host = f"127.0.0.1:{server.server_port}"
         url = f"http://{host}/"
         print(f"{url}  (Ctrl+C to close)", flush=True)

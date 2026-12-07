@@ -3,15 +3,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>口琴谱校准</title>
+<link rel="stylesheet" href="web-ui.css">
 <style>
-:root{font-family:"Instrument Sans","Microsoft YaHei",sans-serif;color:#243141;background:#f4f3ee;accent-color:#244f63}
-*{box-sizing:border-box}body{max-width:1120px;margin:auto;padding:30px 22px 65px}
+body{max-width:1120px;margin:auto;padding:30px 22px 65px}
 h1{font-size:1.7rem;margin:0 0 6px}h2{font-size:1rem;margin:0 0 10px}
 header{margin-bottom:18px}section{background:#fff;border:1px solid #d6ddd9;border-radius:10px;padding:14px 17px;margin:11px 0}
 header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
-.page-nav{display:flex;gap:5px;padding:3px;border:1px solid #d6ddd9;border-radius:8px;background:#fff}
-.page-nav a{padding:.4em .75em;border-radius:5px;color:#244f63;text-decoration:none}
-.page-nav [aria-current]{background:#244f63;color:#fff}.page-nav [aria-disabled=true],.phrase-practice[aria-disabled=true]{opacity:.45}
+.phrase-practice[aria-disabled=true]{opacity:.45}
 .phrase-practice{color:#244f63;font-size:.91rem}.phrase-actions{flex-wrap:wrap}
 select,input,button{font:inherit;padding:.42em .58em;border-radius:6px;border:1px solid #b7c5c7;background:white;color:inherit}
 button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid #37748d}
@@ -59,7 +57,7 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
 @media(max-width:650px){.mixer{grid-template-columns:repeat(2,minmax(0,1fr))}body{padding:18px 12px}}
 </style>
 <header><div><h1>口琴谱校准</h1><div id="meta" class="muted">正在读取音轨…</div></div>
-  <nav class="page-nav" aria-label="工作区"><a aria-current="page" href="/">校准 MIDI</a><a id="practiceTab" aria-disabled="true">乐句练习</a></nav></header>
+  <nav class="page-nav" aria-label="工作区"><a href="/" data-studio hidden>工程</a><a aria-current="page" href="./">校准 MIDI</a><a id="practiceTab" aria-disabled="true">乐句练习</a><a href="/export" data-studio hidden>导出</a></nav></header>
 <div class="bar"><label>自动保存 <input id="autoSave" type="number" min="0" max="120" value="10" style="width:4em"> 分钟</label><label>保留备份 <input id="backupCount" type="number" min="1" max="200" value="20" style="width:4em"> 份</label><span class="muted">0 分钟 = 关闭自动保存</span></div>
   <fieldset id="workspace" disabled>
 <section aria-label="整曲校准">
@@ -148,7 +146,7 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
   </details>
 </section>
 </fieldset>
-<script src="/midi-sample.js" defer></script>
-<script src="/review.js" defer></script>
+<script src="midi-sample.js" defer></script>
+<script src="review.js" defer></script>
 </html>
 

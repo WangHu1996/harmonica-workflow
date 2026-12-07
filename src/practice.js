@@ -23,7 +23,7 @@ function controls() {
 
 function choosePhrase() {
   const id = phrase()?.id;
-  el('reviewTab').href = id === undefined ? '/' : `/#phrase=${id}`;
+  el('reviewTab').href = id === undefined ? './' : `./#phrase=${id}`;
   if (id !== undefined) history.replaceState(null, '', `#phrase=${id}`);
   renderResult();
   draw();
@@ -31,7 +31,7 @@ function choosePhrase() {
 }
 
 async function loadScore() {
-  const response = await fetch('/practice-score');
+  const response = await fetch('practice-score');
   const fresh = await response.json();
   if (!response.ok) {
     score = null;
@@ -55,7 +55,7 @@ async function loadScore() {
 
 async function bank(program) {
   if (!tones.has(program)) {
-    const loaded = fetch(`/midi-tone/${program}`).then(async response => {
+    const loaded = fetch(`midi-tone/${program}`).then(async response => {
       if (!response.ok) throw Error('无法读取练习音色。');
       return audio.decodeAudioData(await response.arrayBuffer());
     }).catch(error => { tones.delete(program); throw error; });

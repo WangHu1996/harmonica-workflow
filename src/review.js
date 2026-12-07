@@ -60,7 +60,7 @@ function setupMixer(levels) {
     slider.onchange = async () => {
       const volumes = Object.fromEntries(Object.keys(mixer).map(track=>[track,Number(el('volume-'+track).value)]));
       try {
-        const response = await fetch('/mixer',{method:'POST',keepalive:true,
+        const response = await fetch('mixer',{method:'POST',keepalive:true,
           headers:{'Content-Type':'application/json','X-Review-Key':token},body:JSON.stringify(volumes)});
         if (!response.ok) throw Error((await response.json()).error);
       } catch (error) { message(error.message); }
@@ -75,7 +75,7 @@ function midiEvents() {
   if (midiCache?.key === key) return midiCache.promise;
   const entry = {key, events:null};
   midiCache = entry;
-  entry.promise = fetch('/midi-preview',{method:'POST',
+  entry.promise = fetch('midi-preview',{method:'POST',
     headers:{'Content-Type':'application/json','X-Review-Key':token},body:key}).then(async response => {
     const result = await response.json();
     if (!response.ok) throw Error(result.error);
@@ -133,7 +133,7 @@ function updateCalib() {
   for (const id of ['practiceTab', 'practicePhrase']) {
     const link = el(id);
     link.setAttribute('aria-disabled', String(!canPractice));
-    if (canPractice) link.href = `/practice#phrase=${data.notes[ranges[row][0]].phrase}`;
+    if (canPractice) link.href = `practice#phrase=${data.notes[ranges[row][0]].phrase}`;
     else link.removeAttribute('href');
   }
 }
@@ -1145,7 +1145,7 @@ async function saveOrExport(path, overall) {
     body.backupCount = Number(el('backupCount').value) || 20;
   }
   try {
-    const response = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Review-Key':token},
+    const response = await fetch(path.slice(1),{method:'POST',headers:{'Content-Type':'application/json','X-Review-Key':token},
       body:JSON.stringify(body)});
     if (!response.ok) throw Error((await response.json()).error);
     if (path === '/midi') {
@@ -1495,13 +1495,15 @@ function bind() {
 }
 
 async function loadAudio(path) {
-  const response = await fetch(path);
+  const response = await fetch(path.slice(1));
   if (!response.ok) throw Error('无法读取试听音频。');
   return context.decodeAudioData(await response.arrayBuffer());
 }
 
 async function main() {
-  const info = await (await fetch('/project')).json();
+  const response = await fetch('project');
+  const info = await response.json();
+  if (!response.ok) throw Error(info.error);
   ({project:data,token,revision,alignment,origin,has_midi:hasMidi} = info);
   grid = info.grid;
   savedGrid = {...grid};

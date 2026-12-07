@@ -14,13 +14,16 @@ def read_json(path):
 
 
 def main():
-    # 双击启动和拖入一个目录进入桌面界面；其余参数交给命令行解析器。
-    if len(sys.argv) == 1 or (len(sys.argv) == 2 and Path(sys.argv[1]).is_dir()):
-        from launcher import start
-        return start(sys.argv[1] if len(sys.argv) == 2 else "")
+    # 双击启动和拖入一个目录进入网页工作台；其余参数交给命令行解析器。
+    if len(sys.argv) == 1 or (len(sys.argv) == 2 and Path(sys.argv[1]).expanduser().is_dir()):
+        from studio import serve
+        return serve(sys.argv[1] if len(sys.argv) == 2 else "")
     parser = argparse.ArgumentParser(description="Offline numbered-notation karaoke for harmonica.")
     cmds = parser.add_subparsers(dest="action", required=True)
     workflow.register(cmds)
+    studio = cmds.add_parser("studio", help="open the local browser workbench")
+    studio.add_argument("folder", nargs="?", default="")
+    studio.add_argument("--no-browser", action="store_true", help="print the local URL without opening it")
     evaluate = cmds.add_parser("evaluate", help="compare automatic MIDI timing against calibrated songs")
     evaluate.add_argument("folder", type=Path, help="包含各歌曲文件夹的目录，例如 local")
     evaluate.add_argument("--save-profile", type=Path, help="用全部定稿拟合后写入指定 JSON")
@@ -67,6 +70,9 @@ def main():
     pre.add_argument("--background-video", type=Path)
     pre.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.action == "studio":
+        from studio import serve
+        return serve(args.folder, args.no_browser)
     if args.action == "evaluate":
         from evaluate_timing import evaluate_folder
         return evaluate_folder(args.folder, args.save_profile)

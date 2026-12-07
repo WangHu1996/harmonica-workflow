@@ -1,0 +1,445 @@
+"""Single-window browser UI for local projects and export jobs."""
+from collections import deque
+from http.server import ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+from urllib.parse import parse_qs, quote, urlsplit
+import webbrowser
+
+import commands
+from local_web import LocalHandler
+import project
+import workflow
+
+
+FIELDS = ("folder", "out", "original", "score", "backing", "background", "record", "title")
+PICKERS = {"folder": set(), "out": set(), "score": {".txt"}, "original": workflow.AUDIO,
+           "backing": workflow.AUDIO, "record": workflow.AUDIO, "background": workflow.IMAGES | workflow.VIDEOS}
+EXPORTS = {"sheet", "video", "record", "alpha"}
+JOBS = EXPORTS | {"midi", "csv", "sheet_png", "preview", "export"}
+DEFAULT_SETTINGS = dict(style="默认", font_size=60, size="1920x1080", fps=30, fit="cover", badge=True, channel="png")
+
+
+def path_text(value):
+    if not isinstance(value, str) or len(value) > 4096:
+        raise ValueError("路径或歌名格式无效。")
+    return value.strip().strip('"')
+
+
+def detect_project(folder):
+    """Leave ambiguous assets empty so the user can choose them in the page."""
+    if not folder:
+        raise ValueError("请输入歌曲目录。")
+    root = Path(folder).expanduser().resolve()
+    if not root.is_dir():
+        raise ValueError(f"找不到歌曲文件夹：{root}")
+    options = {key: "" for key in FIELDS}
+    out = next((candidate for candidate in (root / "自动出谱", root / "out", root)
+                if (candidate / "notes.json").is_file()), root / "自动出谱")
+    if out == root and root.name in ("自动出谱", "out"):
+        root = root.parent
+    options.update(folder=str(root), out=str(out), title=root.name)
+    files = sorted(p for p in root.iterdir() if p.is_file())
+    takes = [p for p in files if p.suffix.lower() in workflow.AUDIO and
+             any(tag in p.stem.lower() for tag in ("录音", "record", "take", "演奏"))]
+    if takes:
+        options["record"] = str(takes[0])
+    try:
+        sheet, original, backing, background = workflow._assets(SimpleNamespace(
+            folder=root, score=None, original=None, backing=None, background=None))
+        options.update(score=str(sheet), original=str(original), backing=str(backing), background=str(background or ""))
+    except ValueError:
+        texts = [p for p in files if p.suffix.lower() == ".txt"]
+        if len(texts) == 1:
+            options["score"] = str(texts[0])
+        audio = [p for p in files if p.suffix.lower() in workflow.AUDIO and p not in takes]
+        if len(audio) == 1:
+            options["original"] = options["backing"] = str(audio[0])
+    if (out / "notes.json").is_file():
+        try:
+            saved = json.loads((out / "notes.json").read_text(encoding="utf-8-sig"))
+            for key in ("original", "backing", "background"):
+                if saved.get(key) and (out / saved[key]).is_file():
+                    options[key] = str((out / saved[key]).resolve())
+            if isinstance(saved.get("title"), str) and saved["title"]:
+                options["title"] = saved["title"]
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    return options
+
+
+def browse(kind, directory):
+    if kind not in PICKERS:
+        raise ValueError("未知素材类型。")
+    folder = Path(directory).expanduser().resolve() if directory else Path.home()
+    if folder.is_file():
+        folder = folder.parent
+    if not folder.is_dir():
+        raise ValueError(f"找不到目录：{folder}")
+    suffixes = PICKERS[kind]
+    items = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
+    return dict(directory=str(folder), parent=str(folder.parent), entries=[
+        dict(name=p.name, path=str(p), directory=p.is_dir()) for p in items
+        if p.is_dir() or (suffixes and p.suffix.lower() in suffixes and p.is_file())])
+
+
+def artifact_paths(out):
+    return sorted(p for p in out.iterdir() if (
+        p.is_file() and (p.name in ("notes.json", "notes.csv", "melody.mid", "score.ass", "样式预览.png")
+                         or p.suffix.lower() in (".mp4", ".mov", ".webm", ".pdf")
+                         or p.match("*简谱_*.png"))
+        or (p.is_dir() and p.name.endswith("PNG序列")))) if out.is_dir() else []
+
+
+def open_folder(path):
+    if not path.is_dir():
+        raise ValueError("目录尚未创建。")
+    if os.name == "nt":
+        os.startfile(str(path))
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def validate_settings(values):
+    settings = {key: values.get(key, value) for key, value in DEFAULT_SETTINGS.items()}
+    if (settings["style"] not in workflow.STYLES or settings["fit"] not in commands.FITS
+            or settings["channel"] not in ("png", "mov", "webm") or settings["size"] not in
+            ("1920x1080", "1280x720", "2560x1440", "3840x2160") or type(settings["badge"]) is not bool
+            or type(settings["font_size"]) is not int or not 18 <= settings["font_size"] <= 120
+            or type(settings["fps"]) is not int or settings["fps"] not in (24, 25, 30, 50, 60)):
+        raise ValueError("请检查字号、分辨率、帧率和视频样式。")
+    return settings
+
+
+class Studio:
+    def __init__(self, initial):
+        self.lock = threading.RLock()
+        self.token = secrets.token_urlsafe(24)
+        self.fields = dict.fromkeys(FIELDS, "")
+        self.settings = DEFAULT_SETTINGS.copy()
+        self.session = secrets.token_urlsafe(12)
+        self.editor = None
+        self.job = None
+        self.logs = deque(maxlen=120)
+        if initial:
+            try:
+                self.fields = detect_project(initial)
+            except (OSError, ValueError):
+                self.fields["folder"] = initial
+
+    def out(self):
+        return Path(self.fields["out"]).expanduser().resolve() if self.fields["out"] else None
+
+    def asset(self, key):
+        value = self.fields[key]
+        if value:
+            return Path(self.fields["folder"] or ".").expanduser() / Path(value).expanduser()
+
+    def idle(self):
+        if self.job and self.job["running"]:
+            raise ValueError("请等待当前任务完成。")
+
+    def select(self, folder):
+        self.idle()
+        folder = path_text(folder)
+        fields = detect_project(folder)
+        self.update_fields(fields)
+        project.save_last(str(Path(folder).expanduser().resolve()))
+
+    def update_fields(self, fields):
+        self.idle()
+        updated = {**self.fields, **{key: path_text(value) for key, value in fields.items() if key in FIELDS}}
+        folder = Path(updated["folder"]).expanduser() if updated["folder"] else None
+        if updated["out"]:
+            out = Path(updated["out"]).expanduser()
+            updated["out"] = str((folder / out if folder and not out.is_absolute() else out).resolve())
+        elif folder:
+            updated["out"] = str(folder.resolve() / "自动出谱")
+        if updated["out"] != self.fields["out"]:
+            self.session = secrets.token_urlsafe(12)
+            self.editor = None
+            self.job = None
+        self.fields = updated
+
+    def snapshot(self):
+        out = self.out()
+        ready = bool(out and project.notes_path(out).is_file())
+        midi = bool(ready and (out / "melody.mid").is_file())
+        calibrated = midi and project.read_calibrated(out)
+        url = f"/session/{self.session}/"
+        files = [dict(name=p.name, directory=p.is_dir(), modified=p.stat().st_mtime_ns,
+                      href=f"/studio/file?project={self.session}&name={quote(p.name)}")
+                 for p in artifact_paths(out)] if out else []
+        folder = Path(self.fields["folder"]).expanduser() if self.fields["folder"] else None
+        record = self.asset("record")
+        return dict(key=self.token, fields=self.fields.copy(), settings=self.settings.copy(), ready=ready,
+                    midi=midi, calibrated=calibrated, review=url if midi else None,
+                    practice=url+"practice" if calibrated else None, files=files,
+                    folder_exists=bool(folder and folder.is_dir()), out_exists=bool(out and out.is_dir()),
+                    record_exists=bool(record and record.is_file()),
+                    job=dict(self.job, logs=list(self.logs)) if self.job else None)
+
+    def review_handler(self, session):
+        if session != self.session:
+            raise ValueError("工程已切换，请返回工程页。")
+        out = self.out()
+        if not out or not project.notes_path(out).is_file() or not (out / "melody.mid").is_file():
+            raise ValueError("请先生成 MIDI。")
+        if self.editor is None:
+            from review import build_handler
+            self.editor = build_handler(out, studio=True)
+        return self.editor
+
+    def launch(self, kind, selected):
+        self.idle()
+        if kind not in JOBS:
+            raise ValueError("未知任务。")
+        out = self.out()
+        if not out or (kind != "midi" and not project.notes_path(out).is_file()):
+            raise ValueError("请先打开工程并生成 MIDI。")
+        if kind == "midi" and (not self.fields["folder"] or not Path(self.fields["folder"]).expanduser().is_dir()):
+            raise ValueError("请先打开歌曲目录。")
+        if kind == "export" and (not isinstance(selected, list) or not selected or set(selected) - EXPORTS):
+            raise ValueError("请至少选择一种导出产物。")
+        self.logs.clear()
+        self.job = dict(kind=kind, running=True, progress=0, message="正在准备…", error=None)
+        threading.Thread(target=self.run_job, args=(kind, out, self.fields.copy(), self.settings.copy(), selected),
+                         daemon=True).start()
+
+    def progress(self, percent, message):
+        with self.lock:
+            self.job.update(progress=int(percent), message=message)
+
+    def run_job(self, kind, out, fields, settings, selected):
+        try:
+            if kind == "midi":
+                self.generate(out, fields, settings)
+            elif kind == "csv":
+                target = workflow.export_notes_csv(project.notes_path(out))
+                with self.lock:
+                    self.logs.append(str(target))
+            else:
+                with workflow.project_lock(out):
+                    self.export(out, fields, settings, selected if kind == "export" else [kind])
+        except Exception as exc:
+            with self.lock:
+                self.logs.append(str(exc))
+                self.job.update(running=False, error=str(exc), message="任务未完成")
+        else:
+            with self.lock:
+                if kind == "midi":
+                    self.editor = None
+                self.job.update(running=False, progress=100, message="已完成")
+
+    def generate(self, out, fields, settings):
+        root = Path(fields["folder"]).expanduser().resolve()
+        background = fields["background"]
+        doc = project.notes_path(out)
+        argv = commands.auto_argv([sys.executable, "-u", str(Path(__file__).with_name("harmonica.py"))],
+                                  root, out, score=fields["score"], original=fields["original"],
+                                  backing=fields["backing"], title=fields["title"], background=background,
+                                  background_video=Path(background).suffix.lower() in workflow.VIDEOS,
+                                  no_video=True, **{k: v for k, v in settings.items() if k != "channel"})
+        if doc.is_file():
+            inputs = json.loads(doc.read_text(encoding="utf-8-sig")).get("auto_inputs") or {}
+            for key in ("bpm", "source_shift"):
+                if inputs.get(key) is not None:
+                    argv.extend(["--" + key.replace("_", "-"), str(inputs[key])])
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              encoding="utf-8", errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+            for line in process.stdout:
+                line = line.rstrip()
+                if line.startswith("PROGRESS "):
+                    _, value, *labels = line.split(" ", 2)
+                    label = labels[0] if labels else ""
+                    self.progress(int(value), label)
+                else:
+                    with self.lock:
+                        self.logs.append(line)
+            if process.wait():
+                raise ValueError(self.logs[-1] if self.logs else "MIDI 生成失败。")
+
+    def export(self, out, fields, settings, tasks):
+        from jianpu import render_file
+        from subtitles import badge_event, make_ass, preview, video
+
+        doc = project.notes_path(out)
+        data = json.loads(doc.read_text(encoding="utf-8-sig"))
+        title = workflow._slug(fields["title"] or data.get("title") or out.parent.name)
+        duration, intro = data["duration"], data.get("intro_seconds", 0.)
+        root = Path(fields["folder"] or out.parent).expanduser()
+        background = root / Path(fields["background"]).expanduser() if fields["background"] else None
+        if background and not background.is_file() and any(task in ("preview", "video", "record") for task in tasks):
+            raise ValueError(f"找不到背景文件：{background}")
+        motion = background is not None and background.suffix.lower() in workflow.VIDEOS
+        picture, background_video = (None, background) if motion else (background, None)
+        size, fps, fit = (settings[key] for key in ("size", "fps", "fit"))
+        stages = {"sheet": "导出简谱 PNG 和 PDF", "sheet_png": "导出简谱图片", "video": "生成伴奏视频",
+                  "record": "生成录音视频", "alpha": "导出透明字幕通道", "preview": "生成样式预览"}
+        record = root / Path(fields["record"]).expanduser() if fields["record"] else None
+        if "record" in tasks and (not record or not record.is_file()):
+            raise ValueError("请先选择录音文件。")
+        with tempfile.TemporaryDirectory(prefix="harmonica-render-") as temporary:
+            ass = Path(temporary) / "score.ass"
+            if any(task not in ("sheet", "sheet_png") for task in tasks):
+                layout = {**data.get("layout", {}), **workflow.STYLES[settings["style"]],
+                          "font_size": settings["font_size"], "badge": settings["badge"]}
+                render_data = {**data, "title": title, "layout": layout}
+                body = make_ass(render_data, max(2.4, 3*data.get("beat_seconds", .5)), 160)
+                body += badge_event(render_data, duration+intro)
+                ass.write_text(body, encoding="utf-8-sig")
+                if any(task in ("video", "record", "alpha") for task in tasks):
+                    with workflow.atomic_output(out / "score.ass", "w", encoding="utf-8-sig") as stream:
+                        stream.write(body)
+            for index, task in enumerate(tasks):
+                label = stages[task]
+                self.progress(100*index/len(tasks), label)
+                if task in ("sheet", "sheet_png"):
+                    outputs = render_file(doc, out, title, pdf=task == "sheet")
+                elif task == "preview":
+                    target = out / "样式预览.png"
+                    preview(ass, target, data["notes"][0]["start"]+intro+.5,
+                            picture, background_video, size, fit)
+                    outputs = [target]
+                else:
+                    options = dict(size=size, fps=fps, intro=intro,
+                                   progress=lambda f: self.progress(100*(index+f)/len(tasks), label))
+                    if task == "alpha":
+                        channel = settings["channel"]
+                        target = out / (f"{title} PNG序列" if channel == "png" else f"{title} 透明通道.{channel}")
+                        video(ass, None, target, duration, png=channel == "png", alpha=channel == "mov",
+                              preview=channel == "webm", **options)
+                    else:
+                        target = out / f"{title} {'录音' if task == 'record' else '伴奏'}视频.mp4"
+                        video(ass, record if task == "record" else out / data["backing"], target, duration,
+                              picture, background_video=background_video, fit=fit, **options)
+                    outputs = [target]
+                with self.lock:
+                    self.logs.extend(str(path) for path in outputs)
+
+
+def serve(initial="", no_browser=False):
+    studio = Studio(initial or project.load_last())
+    static = {route: (Path(__file__).with_name(name).read_bytes(), mime) for route, name, mime in (
+        ("/", "studio.html", "text/html; charset=utf-8"),
+        ("/studio.js", "studio.js", "text/javascript; charset=utf-8"),
+        ("/studio.css", "studio.css", "text/css; charset=utf-8"),
+        ("/web-ui.css", "web-ui.css", "text/css; charset=utf-8"),
+    )}
+    static["/export"] = static["/"]
+
+    class Handler(LocalHandler):
+        def review(self, callback):
+            _, _, session, route = self.path.split("/", 3)
+            with studio.lock:
+                handler = studio.review_handler(session)
+            self.path = "/" + route
+            return getattr(handler, callback)(self)
+
+        def do_GET(self):
+            if not self.valid_host():
+                return self.send_error(403)
+            url = urlsplit(self.path)
+            try:
+                if url.path in static:
+                    body, mime = static[url.path]
+                    return self.reply(200, mime, body)
+                if url.path.startswith("/session/"):
+                    return self.review("do_GET")
+                if url.path == "/studio/state":
+                    with studio.lock:
+                        state = studio.snapshot()
+                    return self.send_json(200, state)
+                if url.path == "/studio/file":
+                    query = parse_qs(url.query)
+                    name = query.get("name", [""])[0]
+                    with studio.lock:
+                        if query.get("project") != [studio.session]:
+                            return self.send_error(404)
+                        out = studio.out()
+                        target = next((p for p in artifact_paths(out) if p.name == name), None) if out else None
+                    if target is None or not target.is_file():
+                        return self.send_error(404)
+                    with target.open("rb") as stream:
+                        self.send_response(200)
+                        self.send_header("Content-Type", mimetypes.guess_type(target)[0] or "application/octet-stream")
+                        self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
+                        self.send_header("Cache-Control", "no-store")
+                        disposition = "inline" if name == "样式预览.png" else "attachment"
+                        self.send_header("Content-Disposition", f"{disposition}; filename*=UTF-8''{quote(name)}")
+                        self.end_headers()
+                        try:
+                            shutil.copyfileobj(stream, self.wfile)
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                    return
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                return self.send_json(400, {"error": str(exc)})
+            self.send_error(404)
+
+        def do_POST(self):
+            if not self.valid_host():
+                return self.send_error(403)
+            try:
+                if self.path.startswith("/session/"):
+                    return self.review("do_POST")
+                if self.headers.get("X-Studio-Key") != studio.token:
+                    return self.send_error(403)
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError("请求大小无效。")
+                data = json.loads(self.rfile.read(size))
+                if self.path == "/studio/browse":
+                    return self.send_json(200, browse(data["kind"], path_text(data.get("directory", ""))))
+                with studio.lock:
+                    if self.path == "/studio/open":
+                        studio.select(data["folder"])
+                    elif self.path in ("/studio/config", "/studio/job"):
+                        settings = validate_settings(data.get("settings", studio.settings))
+                        studio.update_fields(data.get("fields", {}))
+                        studio.settings = settings
+                        if self.path == "/studio/job":
+                            studio.launch(data["kind"], data.get("selected", []))
+                    elif self.path == "/studio/show-folder":
+                        kind = data["kind"]
+                        path = studio.out() if kind == "out" else None
+                        if kind == "folder" and studio.fields["folder"]:
+                            path = Path(studio.fields["folder"])
+                        if kind == "artifact" and studio.out():
+                            path = next((p for p in artifact_paths(studio.out()) if p.name == data["name"] and p.is_dir()), None)
+                        if not path:
+                            raise ValueError("请先打开工程。")
+                        open_folder(path)
+                    elif self.path == "/studio/quit":
+                        studio.idle()
+                        self.send_json(200, {})
+                        threading.Thread(target=self.server.shutdown, daemon=True).start()
+                        return
+                    else:
+                        return self.send_error(404)
+                    state = studio.snapshot()
+                return self.send_json(200, state)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                return self.send_json(400, {"error": str(exc)})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        if sys.stdout is not None:
+            print(url, flush=True)
+        if not no_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

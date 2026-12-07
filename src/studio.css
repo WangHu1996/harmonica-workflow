@@ -1,0 +1,52 @@
+.studio{max-width:1120px;margin:auto;padding:30px 22px 55px}
+.workspace-header,.section-heading,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.workspace-header,.section-heading{justify-content:space-between}
+.workspace-header{margin-bottom:18px}
+.studio h1{margin:0;font-size:1.7rem}
+.studio h2{margin:0 0 12px;font-size:1.05rem}
+.section-heading{margin-bottom:12px}
+.section-heading h2{margin:0}
+.studio section,.studio dialog{background:#fff;border:1px solid #d6ddd9;border-radius:10px;padding:16px 18px;margin:12px 0}
+.studio dialog{width:min(680px, calc(100% - 24px));max-height:85vh;margin:auto}
+.studio dialog::backdrop{background:#24314155}
+.studio fieldset{padding:0;margin:0;border:0;min-width:0}
+.studio input,.studio button,.studio select,.action-link{font:inherit;color:inherit;border:1px solid #b7c5c7;border-radius:6px;background:#fff;padding:.45em .65em}
+.studio button,.action-link[href]{cursor:pointer}
+.studio button:disabled,.action-link[aria-disabled=true]{opacity:.45;cursor:default}
+.studio :focus-visible{outline:3px solid #37748d}
+.studio .strong{background:#244f63;color:#fff;border-color:#244f63}
+.action-link{text-decoration:none;color:#244f63}
+.studio .muted{color:#4b5e6a;font-size:.91rem}
+.studio p{margin:8px 0;line-height:1.5}
+.studio .error{color:#8a3832}
+.paths{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:9px 14px}
+.path{display:flex;align-items:center;gap:6px;min-width:0}
+.path input:not([type=checkbox]){flex:1;min-width:0}
+.path button,.check{white-space:nowrap}
+.check{display:inline-flex;gap:6px;align-items:center}
+.check input{margin:0}
+.settings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:13px}
+.settings label:not(.check){display:grid;gap:4px;color:#4b5e6a}
+.settings .check{align-self:end;min-height:2.4rem}
+.settings select,.settings input{min-width:0}
+.studio #preview{max-width:100%;margin-top:12px;display:block;border-radius:6px}
+.studio [hidden],.studio #preview[hidden]{display:none}
+.export-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:9px 0;border-top:1px solid #d6ddd9}
+.batch{margin-top:8px}
+.studio progress{width:100%;height:12px}
+.studio pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:13em;overflow:auto;background:#f3f6f6;padding:8px;border-radius:5px}
+.files{list-style:none;padding:0;margin:0}
+.files li{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid #d6ddd9;padding:8px 0;overflow-wrap:anywhere}
+.files a{color:#244f63;flex-shrink:0}
+.picker-navigation{margin-top:8px}
+#chooseDir{margin-left:auto}
+#pickerList{max-height:45vh;overflow:auto}
+#pickerList button{text-align:left;width:100%;border:0}
+.studio footer{text-align:right}
+@media(max-width:680px){
+  .studio{padding:16px 12px 35px}
+  .paths{grid-template-columns:minmax(0,1fr);gap:5px}
+  .paths>.path{margin-bottom:6px;flex-wrap:wrap}
+  .settings{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .settings .check{white-space:normal}
+}

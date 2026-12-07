@@ -3,17 +3,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>乐句练习</title>
+<link rel="stylesheet" href="web-ui.css">
 <style>
-:root{font-family:"Instrument Sans","Microsoft YaHei",sans-serif;color:#243141;background:#f4f3ee;accent-color:#244f63}
-*{box-sizing:border-box}body{max-width:990px;margin:auto;padding:28px 22px 52px}
+body{max-width:1120px;margin:auto;padding:30px 22px 52px}
 h1{margin:0 0 5px;font-size:1.7rem}h2{font-size:1.05rem;margin:0}p{margin:8px 0}
 header,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:9px}header{justify-content:space-between;margin-bottom:16px}
 section{background:#fff;border:1px solid #d6ddd9;border-radius:10px;padding:14px;margin:12px 0}
 button,select{font:inherit;color:inherit;background:#fff;border:1px solid #b7c5c7;border-radius:6px;padding:.48em .68em}
 button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,a:focus-visible,canvas:focus-visible{outline:3px solid #37748d}
 .strong{background:#244f63;color:#fff;border-color:#244f63}.muted{color:#4b5e6a;font-size:.91rem}
-.page-nav{display:flex;gap:5px;padding:3px;border:1px solid #d6ddd9;border-radius:8px;background:#fff}
-.page-nav a{padding:.4em .75em;border-radius:5px;color:#244f63;text-decoration:none}.page-nav [aria-current]{background:#244f63;color:#fff}
 .game{margin-top:12px;background:#172e36;border-radius:8px;overflow:hidden;color:#eff5f4}
 #fallingNotes{display:block;width:100%;height:324px;outline-offset:-3px}
 .keys{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;padding:0 4px 4px}
@@ -25,7 +23,7 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
 @media(max-width:600px){body{padding:16px 10px 32px}section{padding:10px}#fallingNotes{height:286px}}
 </style>
 <header><div><h1>乐句练习</h1><div id="songTitle" class="muted"></div></div>
-  <nav class="page-nav" aria-label="工作区"><a id="reviewTab" href="/">校准 MIDI</a><a aria-current="page" href="/practice">乐句练习</a></nav></header>
+  <nav class="page-nav" aria-label="工作区"><a href="/" data-studio hidden>工程</a><a id="reviewTab" href="./">校准 MIDI</a><a aria-current="page" href="practice">乐句练习</a><a href="/export" data-studio hidden>导出</a></nav></header>
 <section aria-label="键盘练习">
   <div class="bar">
     <label>乐句 <select id="phrase" disabled></select></label>
@@ -44,6 +42,6 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
   <canvas id="comparison" role="img" aria-label="基准和我的演奏时间对照"></canvas>
   <ul id="suggestions" class="results-list"></ul>
 </section>
-<script src="/midi-sample.js" defer></script>
-<script src="/practice.js" defer></script>
+<script src="midi-sample.js" defer></script>
+<script src="practice.js" defer></script>
 </html>

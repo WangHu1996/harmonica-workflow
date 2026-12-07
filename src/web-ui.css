@@ -1,0 +1,7 @@
+:root{font-family:"Instrument Sans","Microsoft YaHei",sans-serif;color:#243141;background:#f4f3ee;accent-color:#244f63}
+*{box-sizing:border-box}
+.page-nav{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid #d6ddd9;border-radius:8px;background:#fff}
+.page-nav a{padding:.4em .75em;border-radius:5px;color:#244f63;text-decoration:none;white-space:nowrap}
+.page-nav [aria-current=page]{background:#244f63;color:#fff}
+.page-nav [aria-disabled=true]{opacity:.45}
+.page-nav a:focus-visible{outline:3px solid #37748d}

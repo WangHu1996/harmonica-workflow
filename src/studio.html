@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>口琴动态谱 · 工程</title>
+  <link rel="stylesheet" href="/web-ui.css">
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body class="studio">
+  <header class="workspace-header">
+    <h1>口琴动态谱</h1>
+    <nav class="page-nav" aria-label="工作区">
+      <a id="projectTab" href="/">工程</a>
+      <a id="reviewTab" aria-disabled="true">校准 MIDI</a>
+      <a id="practiceTab" aria-disabled="true">乐句练习</a>
+      <a id="exportTab" href="/export">导出</a>
+    </nav>
+  </header>
+  <main>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div id="projectView">
+      <section>
+        <div class="section-heading"><h2>歌曲工程</h2><button id="showSong" disabled>打开歌曲目录</button></div>
+        <fieldset id="projectFields" disabled class="paths">
+          <label for="folder">歌曲目录</label>
+          <div class="path">
+            <input id="folder" placeholder="输入本机目录" spellcheck="false">
+            <button data-browse="folder">选择…</button><button id="openProject">打开</button>
+          </div>
+          <label for="out">输出目录</label>
+          <div class="path">
+            <input id="out" placeholder="默认使用歌曲目录下的「自动出谱」" spellcheck="false">
+            <button data-browse="out">选择…</button><button id="applyOut">应用</button>
+          </div>
+          <label for="title">歌名</label>
+          <div class="path"><input id="title"></div>
+          <label for="score">简谱 TXT</label>
+          <div class="path"><input id="score" spellcheck="false"><button data-browse="score">选择…</button></div>
+          <label for="original">原曲</label>
+          <div class="path"><input id="original" spellcheck="false"><button data-browse="original">选择…</button></div>
+          <label for="backing">伴奏</label>
+          <div class="path">
+            <input id="backing" spellcheck="false"><button data-browse="backing">选择…</button>
+            <label class="check"><input id="singleTrack" type="checkbox"> 用原曲作伴奏</label>
+          </div>
+          <label for="background">背景图或视频</label>
+          <div class="path"><input id="background" spellcheck="false"><button data-browse="background">选择…</button></div>
+          <label for="record">演奏录音</label>
+          <div class="path"><input id="record" spellcheck="false"><button data-browse="record">选择…</button></div>
+        </fieldset>
+      </section>
+      <section>
+        <div class="section-heading">
+          <h2>MIDI</h2><span id="midiState" class="muted"></span>
+        </div>
+        <div class="actions">
+          <button class="strong" data-job="midi" disabled>生成 MIDI</button>
+          <a id="reviewAction" class="action-link" aria-disabled="true">校准 MIDI</a>
+          <a id="practiceAction" class="action-link" aria-disabled="true">乐句练习</a>
+          <button data-job="csv" disabled>导出 CSV</button>
+        </div>
+      </section>
+    </div>
+    <div id="exportView" hidden>
+      <section>
+        <div class="section-heading"><h2>导出</h2><span id="exportSong" class="muted"></span></div>
+        <p id="exportHint" class="muted" hidden>请先在工程页生成 MIDI。</p>
+        <fieldset id="exportOptions" disabled>
+          <div class="settings">
+            <label>字幕样式 <select id="style"><option>默认</option><option>大字</option><option>紧凑</option><option>靠下</option></select></label>
+            <label>字号 <input id="font_size" type="number" min="18" max="120" required></label>
+            <label>画面尺寸 <select id="size"><option>1280x720</option><option>1920x1080</option><option>2560x1440</option><option>3840x2160</option></select></label>
+            <label>帧率 <select id="fps"><option>24</option><option>25</option><option>30</option><option>50</option><option>60</option></select></label>
+            <label>背景填充 <select id="fit"><option value="cover">铺满（裁切）</option><option value="contain">完整（黑边）</option><option value="stretch">拉伸</option><option value="blur">模糊铺底</option><option value="tile">平铺</option></select></label>
+            <label class="check"><input id="badge" type="checkbox"> 显示歌名、速度和调号</label>
+          </div>
+          <button data-job="preview" disabled>样式预览</button>
+          <img id="preview" alt="动态谱字幕样式预览" hidden>
+        </fieldset>
+      </section>
+      <section>
+        <h2>导出内容</h2>
+        <fieldset id="exportTasks" disabled>
+          <div class="export-row">
+            <label class="check"><input type="checkbox" value="sheet" name="export" checked> 简谱</label>
+            <div class="actions"><button data-job="sheet_png" disabled>导出 PNG</button><button data-job="sheet" disabled>导出 PNG 和 PDF</button></div>
+          </div>
+          <div class="export-row">
+            <label class="check"><input type="checkbox" value="video" name="export" checked> 伴奏视频</label>
+            <button data-job="video" disabled>导出 MP4</button>
+          </div>
+          <div class="export-row">
+            <label class="check"><input type="checkbox" value="record" name="export" checked> 录音视频</label>
+            <button data-job="record" disabled>导出 MP4</button>
+          </div>
+          <div class="export-row">
+            <label class="check"><input type="checkbox" value="alpha" name="export"> 透明字幕</label>
+            <div class="actions">
+              <select id="channel" aria-label="透明字幕格式"><option value="png">PNG 序列</option><option value="mov">MOV · ProRes 4444</option><option value="webm">WebM · VP9</option></select>
+              <button data-job="alpha" disabled>导出透明字幕</button>
+            </div>
+          </div>
+          <button class="strong batch" data-job="export" disabled>一键导出所选内容</button>
+        </fieldset>
+      </section>
+    </div>
+    <section id="task" hidden>
+      <div class="section-heading"><h2 id="taskTitle"></h2><output id="percent"></output></div>
+      <progress id="progress" max="100" value="0" aria-labelledby="taskTitle"></progress>
+      <p id="taskMessage" role="status"></p>
+      <details id="logBox" hidden><summary>任务日志</summary><pre id="logs"></pre></details>
+    </section>
+    <section>
+      <div class="section-heading"><h2>工程文件</h2><button id="showOut" disabled>打开输出目录</button></div>
+      <p id="emptyFiles" class="muted">暂无产物</p>
+      <ul id="files" class="files"></ul>
+    </section>
+  </main>
+  <footer><button id="quit" disabled>停止本地工作台</button></footer>
+  <dialog id="picker" aria-labelledby="pickerTitle">
+    <div class="section-heading"><h2 id="pickerTitle"></h2><button id="closePicker">关闭</button></div>
+    <form id="pickerForm" class="path">
+      <input id="pickerPath" aria-label="浏览目录" spellcheck="false">
+      <button>前往</button>
+    </form>
+    <div class="actions picker-navigation">
+      <button id="pickerParent">上一级</button><button id="pickerHome">主目录</button>
+      <button id="chooseDir">选用此目录</button>
+    </div>
+    <p id="pickerMessage" class="muted" role="status"></p>
+    <ul id="pickerList" class="files"></ul>
+  </dialog>
+</body>
+</html>
