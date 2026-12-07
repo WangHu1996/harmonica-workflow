@@ -2,3 +2,5 @@
 local
 __pycache__
 .last.json
+/vendor/ffmpeg/*.zip
+/vendor/ffmpeg/.build-*/

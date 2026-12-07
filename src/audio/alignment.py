@@ -1,23 +1,15 @@
 """Offline pitch-class alignment. All feature indices refer to frame centres."""
-import os
-import shutil
 import subprocess
 
 import numpy as np
+
+from core.ffmpeg import ffmpeg
 
 
 # 分析前统一解码为 16 kHz 单声道。相邻色度帧间隔 640 个采样点，即 40 毫秒。
 RATE = 16000
 HOP = 640
 STEP = HOP / RATE
-
-
-# 优先采用启动脚本或用户设置的 FFMPEG 路径，未设置时才搜索 PATH。
-def ffmpeg():
-    program = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
-    if not program:
-        raise ValueError("Put ffmpeg on PATH or set FFMPEG to its executable path.")
-    return program
 
 
 def audio_features(path):

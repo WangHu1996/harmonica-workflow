@@ -4,7 +4,9 @@ import subprocess
 
 import numpy as np
 
-from .alignment import RATE, audio_features, ffmpeg, mapping, pitch_shift, transpose
+from core.ffmpeg import ffmpeg
+
+from .alignment import RATE, audio_features, mapping, pitch_shift, transpose
 
 
 # 本模块逐音分析用 160 个采样点一帧（10 毫秒）；列 k 对应 MIDI 音高 BASE+k。

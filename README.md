@@ -166,8 +166,22 @@ python -m unittest discover -s test -p test_pipeline.py -v
 
 - Python 3.9+，`numpy`、`scipy`、`mido`、`Pillow`、`onnxruntime`（`pip install -r requirements.txt`）
 - 旋律分析用的 Basic Pitch ONNX 模型随仓库分发，由 ONNX Runtime 在本机离线推理。 [模型来源、校验值和许可证](src/audio/models/basic_pitch/README.md)
-- FFmpeg（需要 libass 与 libx264），`run.cmd` 会在常见安装路径里找，也可以用 `FFMPEG` 环境变量指定
+- FFmpeg 用于音频解码和视频渲染。可随项目分发对应平台的 9.1 ZIP，也可使用系统安装的 FFmpeg。
 - 简谱 PNG/PDF、字幕预览和视频使用仓库随附的 Noto Sans CJK SC，Windows、macOS 和 Linux 共用同一份字体。把 `score.ass` 单独交给其他软件时，可把字体一并提供给该软件。 [字体来源和许可证](src/exports/fonts/README.md)
+
+### FFmpeg 9.1 平台包
+
+```text
+vendor/ffmpeg/ffmpeg-9.1-windows-x64.zip
+vendor/ffmpeg/ffmpeg-9.1-macos-x64.zip
+vendor/ffmpeg/ffmpeg-9.1-macos-arm64.zip
+vendor/ffmpeg/ffmpeg-9.1-linux-x64.zip
+vendor/ffmpeg/ffmpeg-9.1-linux-arm64.zip
+```
+
+保留自己平台的一份 ZIP 即可。第一次生成 MIDI、试听或导出视频时，应用会从 ZIP 取出 FFmpeg 到系统用户缓存，后续直接复用。网页和命令行使用同一规则，优先采用 `FFMPEG` 指定的路径。Windows 也兼容项目根目录的 `ffmpeg.exe` 和原有的 `.venv/ffmpeg-path.txt`。没有匹配 ZIP 时会搜索系统 `PATH`。
+
+用 `python tools/package_ffmpeg.py` 构建全部平台包，或追加平台名（例如 `windows-x64`）只构建对应包。脚本会核对上游下载的 SHA-256，并将二进制、许可证和来源记录写入 ZIP。Windows 采用 Gyan 9.1 Essentials，macOS 采用 Martin Riedl 9.1，Linux 采用 BtbN 的 9.1 发布分支构建，面向使用 glibc 2.28 或更新版本的发行版。生成的 ZIP 由 Git 忽略，可随对应平台的发布包交付。 [打包脚本与固定来源](tools/package_ffmpeg.py)
 
 ## 更多
 
