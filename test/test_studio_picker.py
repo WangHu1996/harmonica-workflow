@@ -41,6 +41,17 @@ class StudioPickerTests(unittest.TestCase):
                 patch.object(studio.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "picker")):
             self.assertEqual(studio.pick_path("out", "", temporary), {"directory": str(Path(temporary).resolve())})
 
+    def test_midi_without_timing_file_is_detected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary).resolve() / "out"
+            out.mkdir()
+            (out / "melody.mid").touch()
+            state = studio.Studio(temporary).snapshot()
+            self.assertEqual(state["fields"]["out"], str(out))
+            self.assertTrue(state["midi"])
+            self.assertFalse(state["ready"])
+            self.assertIsNone(state["review"])
+
 
 class StudioExportTests(unittest.TestCase):
     project = dict(duration=2., notes=[

@@ -82,35 +82,29 @@ function setLink(id, href) {
   }
 }
 
-function renderFiles() {
-  const key = JSON.stringify([state.fields.out, state.files, state.job?.running]);
+function renderFiles(busy) {
+  const {project_id, files, preview} = state;
+  const key = JSON.stringify([project_id, files, preview, busy]);
   if (key === fileListKey) return;
   fileListKey = key;
-  el('emptyFiles').hidden = state.files.length > 0;
-  const rows = state.files.map(file => {
+  el('emptyFiles').hidden = files.length > 0;
+  const rows = files.map(file => {
     const row = document.createElement('li');
     const name = document.createElement('span');
-    name.textContent = file.name;
-    const action = document.createElement(file.directory ? 'button' : 'a');
-    if (file.directory) {
-      action.textContent = '打开';
-      action.disabled = Boolean(state.job?.running);
-      action.onclick = () => perform(async () => {
-        state = await request('show-folder', {kind: 'artifact', name: file.name});
-      });
-    } else {
-      action.textContent = '下载';
-      action.href = file.href;
-      action.download = file.name;
-      action.setAttribute('aria-label', '下载 ' + file.name);
-    }
+    name.textContent = file;
+    const action = document.createElement('button');
+    action.textContent = '打开';
+    action.disabled = busy;
+    action.setAttribute('aria-label', '打开 ' + file);
+    action.onclick = () => perform(async () => {
+      state = await request('open-artifact', {project_id, name: file});
+    });
     row.append(name, action);
     return row;
   });
   el('files').replaceChildren(...rows);
-  const preview = state.files.find(file => file.name === '样式预览.png');
-  if (preview) el('preview').src = preview.href + '&v=' + preview.modified;
-  else el('preview').removeAttribute('src');
+  if (preview && el('preview').getAttribute('src') !== preview) el('preview').src = preview;
+  if (!preview) el('preview').removeAttribute('src');
   el('preview').hidden = !preview;
 }
 
@@ -128,19 +122,22 @@ function render() {
   el('exportTasks').disabled = busy || !ready;
   el('exportHint').hidden = ready;
   el('exportSong').textContent = state.fields.title;
-  el('midiState').textContent = changedOut ? '输出目录待应用' : !midi ? '尚未生成' :
-    calibrated ? '整曲已校准' : '已生成，待校准';
+  el('midiState').textContent = changedOut ? '输出目录待应用' :
+    calibrated ? (midi ? '整曲已校准，禁止重新生成' : '整曲已校准，MIDI 文件缺失') :
+    midi ? (ready ? '已有 MIDI，待校准' : '已有 MIDI，时间表缺失') :
+    ready ? '已有时间表，MIDI 文件缺失' : '尚未生成';
+  el('midiState').dataset.status = changedOut ? '' : calibrated ? 'calibrated' : midi ? 'exists' : '';
   setLink('reviewTab', busy || changedOut ? null : review);
   setLink('practiceTab', busy || changedOut ? null : practice);
   exportChecks.find(input => input.value === 'record').disabled = !record_exists;
   for (const button of jobButtons) {
     const name = button.dataset.job;
-    button.disabled = busy || (name === 'midi' ? !folder_exists :
+    button.disabled = busy || (name === 'midi' ? !folder_exists || (calibrated && !changedOut) :
       !ready || changedOut || (name === 'record' && !record_exists) ||
       (name === 'export' && !selectedExports().length));
+    if (name === 'midi') button.textContent = !changedOut && (midi || ready) ? '重新生成 MIDI' : '生成 MIDI';
   }
   el('showOut').disabled = busy || changedOut || !out_exists;
-  el('showSong').disabled = busy || !folder_exists;
   el('quit').disabled = busy;
   el('task').hidden = !job;
   if (job) {
@@ -153,7 +150,7 @@ function render() {
     if (el('logs').textContent !== logs) el('logs').textContent = logs;
     el('logBox').hidden = !logs;
   }
-  if (!job?.running) renderFiles();
+  renderFiles(busy);
 }
 
 async function perform(action) {
@@ -190,8 +187,8 @@ async function refresh() {
   }
 }
 
-async function openProject(folder) {
-  state = await request('open', {folder});
+async function openProject(folder, reveal = false) {
+  state = await request('open', {folder, reveal});
   applyForm();
 }
 
@@ -204,11 +201,20 @@ async function saveConfig() {
   }
 }
 
+async function generateMidi() {
+  // 先应用输入并读取目标目录的实际状态，手动改过输出目录时也能正确提示。
+  state = await request('config', config());
+  el('out').value = state.fields.out;
+  if (state.calibrated) throw new Error('整曲 MIDI 已校准，不能重新生成。可使用新的输出目录。');
+  const replace = state.midi || state.ready;
+  if (replace && !confirm('输出目录已有 MIDI 或时间表。继续生成会先备份旧工程文件，确认继续？')) return;
+  state = await request('job', {kind: 'midi', project_id: state.project_id, replace});
+}
+
 function startJob(kind) {
+  if (kind === 'midi') return perform(generateMidi);
   const values = config();
   const selected = selectedExports();
-  if (kind === 'midi' && state.ready && values.fields.out === state.fields.out &&
-      !confirm('此目录已有时间表。是否重新生成 MIDI？')) return;
   if (kind === 'export' && !state.calibrated &&
       !confirm('整曲尚未确认校准。是否导出当前保存的版本？')) return;
   const title = (values.fields.title || state.fields.title).replace(/[\\/:*?"<>|]/g, '').trim() || '未命名';
@@ -217,7 +223,7 @@ function startJob(kind) {
     alpha: values.settings.channel === 'png' ? title + ' PNG序列' :
       title + ' 透明通道.' + values.settings.channel
   };
-  if (targets[kind] && state.files.some(file => file.name === targets[kind]) &&
+  if (targets[kind] && state.files.includes(targets[kind]) &&
       !confirm('已存在 ' + targets[kind] + '。是否重新导出并覆盖？')) return;
   if (!el('font_size').checkValidity()) {
     showError('请输入 18 到 120 之间的字号。');
@@ -300,7 +306,7 @@ el('pickerHome').onclick = () => browse('');
 el('chooseDir').onclick = () => choose(listing.directory);
 el('folder').oninput = render;
 el('out').oninput = render;
-el('openProject').onclick = () => perform(() => openProject(el('folder').value));
+el('openProject').onclick = () => perform(() => openProject(el('folder').value, true));
 el('applyOut').onclick = () => perform(saveConfig);
 el('folder').onkeydown = event => { if (event.key === 'Enter') el('openProject').click(); };
 el('out').onkeydown = event => { if (event.key === 'Enter') el('applyOut').click(); };
@@ -322,10 +328,7 @@ el('style').onchange = () => {
 for (const input of exportChecks) input.onchange = render;
 for (const button of jobButtons) button.onclick = () => startJob(button.dataset.job);
 el('showOut').onclick = () => perform(async () => {
-  state = await request('show-folder', {kind: 'out'});
-});
-el('showSong').onclick = () => perform(async () => {
-  state = await request('show-folder', {kind: 'folder'});
+  state = await request('show-folder', {});
 });
 el('quit').onclick = () => perform(async () => {
   await request('quit', {});

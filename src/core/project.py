@@ -120,7 +120,7 @@ def read_calibrated(out):
 
 def set_calibrated(out, value):
     """只在全曲乐句都已确认时允许标记整体校准。"""
-    from .workflow import project_lock, save_calibrated_project, write_project
+    from .workflow import project_lock, save_midi_project, write_project
 
     path = notes_path(out)
     if not path.is_file():
@@ -132,7 +132,7 @@ def set_calibrated(out, value):
                 return False
             data["calibrated"] = bool(value)
             if value:
-                save_calibrated_project(path, data)
+                save_midi_project(path, data)
             else:
                 write_project(path, data)
     except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):

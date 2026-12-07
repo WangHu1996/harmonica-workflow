@@ -1,4 +1,5 @@
 """One-folder workflow for printed harmonica scores."""
+import argparse
 import csv
 import hashlib
 import io
@@ -7,6 +8,7 @@ import math
 import os
 from contextlib import contextmanager
 from pathlib import Path
+import shutil
 import tempfile
 import time
 
@@ -88,6 +90,7 @@ def register(commands):
                              "铺满（裁切）", "完整（黑边）", "拉伸", "模糊铺底", "平铺"),
                       default="cover", help="how the background image fills the frame")
     auto.add_argument("--reanalyze", action="store_true", help="recompute an automatic project without manual edits")
+    auto.add_argument("--midi-write", choices=("new", "replace"), help=argparse.SUPPRESS)
     auto.add_argument("--bpm", type=float, help="override detected count-in tempo")
     auto.add_argument("--source-shift", type=int, help="override detected score-to-recording shift in semitones")
     review = commands.add_parser("review", help="open the offline timing editor")
@@ -208,8 +211,8 @@ def export_notes_csv(doc):
     return target
 
 
-def save_calibrated_project(doc, data):
-    """调用方持有工程锁。MIDI 导出成功后才保存整曲校准。"""
+def save_midi_project(doc, data):
+    """调用方持有工程锁。工程写入失败时恢复旧 MIDI。"""
     payload = project_midi_bytes(data)
     target = doc.with_name("melody.mid")
     try:
@@ -228,6 +231,33 @@ def save_calibrated_project(doc, data):
         else:
             write_binary(target, previous)
         raise
+
+
+def check_midi_generation(out, mode):
+    doc = out / "notes.json"
+    ready = doc.is_file()
+    if ready and calibration_state(read_project(doc))[2]:
+        raise ValueError("整曲 MIDI 已校准，不能重新生成。可使用新的输出目录。")
+    if mode != "replace" and (ready or (out / "melody.mid").is_file()):
+        raise ValueError("输出目录已有 MIDI 或时间表，请确认备份后再生成。")
+
+
+def backup_midi_project(out):
+    """在工程锁内备份上一次生成的文件。时间戳和随机后缀允许连续生成。"""
+    paths = [out / name for name in ("melody.mid", "notes.json", "score.ass")]
+    if not any(path.is_file() for path in paths[:2]):
+        return None
+    folder = out / "backups"
+    folder.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    with tempfile.TemporaryDirectory(prefix=".midi-", dir=folder) as temporary:
+        staged = Path(temporary)
+        for path in paths:
+            if path.is_file():
+                shutil.copy2(path, staged / path.name)
+        target = folder / f"midi-{stamp}-{staged.name.removeprefix('.midi-')}"
+        staged.rename(target)
+    return target
 
 
 # 分块计算文件内容的 SHA-256；只改文件名或移动目录不会改变内容指纹。
@@ -272,6 +302,8 @@ def run(args):
     out.mkdir(parents=True, exist_ok=True)
     # 生成过程与校时页的保存请求使用同一把工程锁。
     with project_lock(out):
+        if getattr(args, "midi_write", None):
+            check_midi_generation(out, args.midi_write)
         _generate(args, inputs, out)
 
 
@@ -341,11 +373,19 @@ def _generate(args, inputs, out):
     body = make_ass(data, lead, 160)
     body += badge_event(data, data["duration"] + float(data.get("intro_seconds") or 0))
     _progress(78, '字幕已生成')
-    if not reuse or moved or migrated:
+    guarded_midi = getattr(args, "midi_write", None)
+    if guarded_midi:
+        backup = backup_midi_project(out)
+        if backup:
+            print(f"已备份旧工程文件：{backup}", flush=True)
+        save_midi_project(doc, compact_project(data))
+    elif not reuse or moved or migrated:
         write_project(doc, compact_project(data))
-    ass.write_text(body, encoding="utf-8-sig")
-    # 自动工程也导出与成片音轨同零点的 MIDI；有参考谱时按谱面拍位写精确时值。
-    write_binary(out / "melody.mid", project_midi_bytes(data))
+    with atomic_output(ass, "w", encoding="utf-8-sig") as stream:
+        stream.write(body)
+    if not guarded_midi:
+        # 自动工程也导出与成片音轨同零点的 MIDI；有参考谱时按谱面拍位写精确时值。
+        write_binary(out / "melody.mid", project_midi_bytes(data))
     print(f"BPM {60/data['beat_seconds']:.2f}, source shift {data['source_shift']:+d}, "
           f"{len(data['notes'])} notes.\n{doc}", flush=True)
     _progress(84, 'MIDI 已导出')

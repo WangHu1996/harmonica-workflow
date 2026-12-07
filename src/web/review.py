@@ -12,7 +12,7 @@ from pathlib import Path
 
 from audio.review_audio import audio_for_review, playback_grid, wav_bytes
 from core.project import calibration_state, compact_note, compact_project, notes_by_phrase, read_project
-from core.workflow import project_lock, save_calibrated_project, write_json, write_project
+from core.workflow import project_lock, save_midi_project, write_json, write_project
 from exports.midi import MIDI_TONES, midi_bytes, standard_midi
 from exports.subtitles import make_ass
 
@@ -321,7 +321,7 @@ def build_handler(project, original_override=None, *, studio=False):
                     backup_project(doc, int(req.get("backupCount") or 20))
                     midi_updated = req.get("calibrated") is True or (data["calibrated"] and program != saved_program)
                     if midi_updated:
-                        save_calibrated_project(doc, data)
+                        save_midi_project(doc, data)
                     else:
                         write_project(doc, data)
                     revision = hashlib.sha256(doc.read_bytes()).hexdigest()

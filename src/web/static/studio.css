@@ -17,6 +17,8 @@
 .studio .strong{background:#244f63;color:#fff;border-color:#244f63}
 .action-link{text-decoration:none;color:#244f63}
 .studio .muted{color:#4b5e6a;font-size:.91rem}
+#midiState[data-status="exists"]{color:#775721;font-weight:600}
+#midiState[data-status="calibrated"]{color:#245947;font-weight:600}
 .studio p{margin:8px 0;line-height:1.5}
 .studio .error{color:#8a3832}
 .paths{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:9px 14px}
@@ -37,7 +39,7 @@
 .studio pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:13em;overflow:auto;background:#f3f6f6;padding:8px;border-radius:5px}
 .files{list-style:none;padding:0;margin:0}
 .files li{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid #d6ddd9;padding:8px 0;overflow-wrap:anywhere}
-.files a{color:#244f63;flex-shrink:0}
+.files li>button{flex-shrink:0}
 .picker-navigation{margin-top:8px}
 #chooseDir{margin-left:auto}
 #pickerList{max-height:45vh;overflow:auto}

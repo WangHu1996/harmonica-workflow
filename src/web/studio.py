@@ -2,17 +2,15 @@
 from collections import deque
 from http.server import ThreadingHTTPServer
 import json
-import mimetypes
 import os
 from pathlib import Path
 import secrets
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 from types import SimpleNamespace
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from core import commands, project, workflow
@@ -52,8 +50,9 @@ def detect_project(folder):
     if not root.is_dir():
         raise ValueError(f"找不到歌曲文件夹：{root}")
     options = {key: "" for key in FIELDS}
-    out = next((candidate for candidate in (root / "自动出谱", root / "out", root)
-                if (candidate / "notes.json").is_file()), root / "自动出谱")
+    candidates = (root / "自动出谱", root / "out", root)
+    out = next((candidate for filename in ("notes.json", "melody.mid") for candidate in candidates
+                if (candidate / filename).is_file()), candidates[0])
     if out == root and root.name in ("自动出谱", "out"):
         root = root.parent
     options.update(folder=str(root), out=str(out), title=root.name)
@@ -142,12 +141,16 @@ def artifact_paths(out):
         or (p.is_dir() and p.name.endswith("PNG序列")))) if out.is_dir() else []
 
 
-def open_folder(path):
-    if not path.is_dir():
-        raise ValueError("目录尚未创建。")
+def open_local_path(path):
+    directory = path.is_dir()
+    if not directory and not path.is_file():
+        raise ValueError(f"找不到文件或目录：{path}")
     if os.name == "nt":
-        from .explorer import show_in_explorer
-        show_in_explorer(path.resolve())
+        if directory:
+            from .explorer import show_in_explorer
+            show_in_explorer(path.resolve())
+        else:
+            os.startfile(str(path))
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -219,18 +222,19 @@ class Studio:
     def snapshot(self):
         out = self.out()
         ready = bool(out and project.notes_path(out).is_file())
-        midi = bool(ready and (out / "melody.mid").is_file())
-        calibrated = midi and project.read_calibrated(out)
+        midi = bool(out and (out / "melody.mid").is_file())
+        calibrated = ready and project.read_calibrated(out)
         url = f"/session/{self.session}/"
-        files = [dict(name=p.name, directory=p.is_dir(), modified=p.stat().st_mtime_ns,
-                      href=f"/studio/file?project={self.session}&name={quote(p.name)}")
-                 for p in artifact_paths(out)] if out else []
+        artifacts = artifact_paths(out) if out else []
+        preview = next((p for p in artifacts if p.name == "样式预览.png"), None)
+        preview_url = f"/studio/preview?project={self.session}&v={preview.stat().st_mtime_ns}" if preview else None
         folder = Path(self.fields["folder"]).expanduser() if self.fields["folder"] else None
         record = self.asset("record")
-        return dict(key=self.token, fields=self.fields.copy(), settings=self.settings.copy(),
+        return dict(key=self.token, project_id=self.session, fields=self.fields.copy(), settings=self.settings.copy(),
                     score_fonts=available_score_fonts(), ready=ready,
-                    midi=midi, calibrated=calibrated, review=url if midi else None,
-                    practice=url+"practice" if calibrated else None, files=files,
+                    midi=midi, calibrated=calibrated, review=url if midi and ready else None,
+                    practice=url+"practice" if midi and calibrated else None,
+                    files=[p.name for p in artifacts], preview=preview_url,
                     folder_exists=bool(folder and folder.is_dir()), out_exists=bool(out and out.is_dir()),
                     record_exists=bool(record and record.is_file()),
                     job=dict(self.job, logs=list(self.logs)) if self.job else None)
@@ -246,30 +250,34 @@ class Studio:
             self.editor = build_handler(out, studio=True)
         return self.editor
 
-    def launch(self, kind, selected):
+    def launch(self, kind, selected, replace=False):
         self.idle()
         if kind not in JOBS:
             raise ValueError("未知任务。")
         out = self.out()
         if not out or (kind != "midi" and not project.notes_path(out).is_file()):
             raise ValueError("请先打开工程并生成 MIDI。")
-        if kind == "midi" and (not self.fields["folder"] or not Path(self.fields["folder"]).expanduser().is_dir()):
-            raise ValueError("请先打开歌曲目录。")
+        midi_mode = "replace" if replace is True else "new"
+        if kind == "midi":
+            if not self.fields["folder"] or not Path(self.fields["folder"]).expanduser().is_dir():
+                raise ValueError("请先打开歌曲目录。")
+            workflow.check_midi_generation(out, midi_mode)
         if kind == "export" and (not isinstance(selected, list) or not selected or set(selected) - EXPORTS):
             raise ValueError("请至少选择一种导出产物。")
         self.logs.clear()
         self.job = dict(kind=kind, running=True, progress=0, message="正在准备…", error=None)
-        threading.Thread(target=self.run_job, args=(kind, out, self.fields.copy(), self.settings.copy(), selected),
+        threading.Thread(target=self.run_job,
+                         args=(kind, out, self.fields.copy(), self.settings.copy(), selected, midi_mode),
                          daemon=True).start()
 
     def progress(self, percent, message):
         with self.lock:
             self.job.update(progress=int(percent), message=message)
 
-    def run_job(self, kind, out, fields, settings, selected):
+    def run_job(self, kind, out, fields, settings, selected, midi_mode):
         try:
             if kind == "midi":
-                self.generate(out, fields, settings)
+                self.generate(out, fields, settings, midi_mode)
             elif kind == "csv":
                 target = workflow.export_notes_csv(project.notes_path(out))
                 with self.lock:
@@ -287,7 +295,7 @@ class Studio:
                     self.editor = None
                 self.job.update(running=False, progress=100, message="已完成")
 
-    def generate(self, out, fields, settings):
+    def generate(self, out, fields, settings, midi_mode):
         root = Path(fields["folder"]).expanduser().resolve()
         background = fields["background"]
         doc = project.notes_path(out)
@@ -298,6 +306,7 @@ class Studio:
                                   background_video=Path(background).suffix.lower() in workflow.VIDEOS,
                                   no_video=True, **{k: v for k, v in settings.items()
                                                      if k not in ("channel", "score_font")})
+        argv.extend(["--midi-write", midi_mode])
         if doc.is_file():
             inputs = project.read_project(doc).get("auto_inputs") or {}
             for key in ("bpm", "source_shift"):
@@ -411,29 +420,16 @@ def serve(initial="", no_browser=False):
                     with studio.lock:
                         state = studio.snapshot()
                     return self.send_json(200, state)
-                if url.path == "/studio/file":
+                if url.path == "/studio/preview":
                     query = parse_qs(url.query)
-                    name = query.get("name", [""])[0]
                     with studio.lock:
                         if query.get("project") != [studio.session]:
                             return self.send_error(404)
                         out = studio.out()
-                        target = next((p for p in artifact_paths(out) if p.name == name), None) if out else None
+                        target = out / "样式预览.png" if out else None
                     if target is None or not target.is_file():
                         return self.send_error(404)
-                    with target.open("rb") as stream:
-                        self.send_response(200)
-                        self.send_header("Content-Type", mimetypes.guess_type(target)[0] or "application/octet-stream")
-                        self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
-                        self.send_header("Cache-Control", "no-store")
-                        disposition = "inline" if name == "样式预览.png" else "attachment"
-                        self.send_header("Content-Disposition", f"{disposition}; filename*=UTF-8''{quote(name)}")
-                        self.end_headers()
-                        try:
-                            shutil.copyfileobj(stream, self.wfile)
-                        except (BrokenPipeError, ConnectionResetError):
-                            pass
-                    return
+                    return self.reply(200, "image/png", target.read_bytes())
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 return self.send_json(400, {"error": str(exc)})
             self.send_error(404)
@@ -466,6 +462,12 @@ def serve(initial="", no_browser=False):
                 with studio.lock:
                     if self.path == "/studio/open":
                         studio.select(data["folder"])
+                        if data.get("reveal") is True:
+                            open_local_path(Path(studio.fields["folder"]))
+                    elif self.path == "/studio/job" and data["kind"] == "midi":
+                        if data.get("project_id") != studio.session:
+                            raise ValueError("工程已切换，请重新确认输出目录。")
+                        studio.launch("midi", [], data.get("replace"))
                     elif self.path in ("/studio/config", "/studio/job"):
                         settings = validate_settings(data.get("settings", studio.settings))
                         studio.update_fields(data.get("fields", {}))
@@ -473,15 +475,19 @@ def serve(initial="", no_browser=False):
                         if self.path == "/studio/job":
                             studio.launch(data["kind"], data.get("selected", []))
                     elif self.path == "/studio/show-folder":
-                        kind = data["kind"]
-                        path = studio.out() if kind == "out" else None
-                        if kind == "folder" and studio.fields["folder"]:
-                            path = Path(studio.fields["folder"])
-                        if kind == "artifact" and studio.out():
-                            path = next((p for p in artifact_paths(studio.out()) if p.name == data["name"] and p.is_dir()), None)
-                        if not path:
-                            raise ValueError("请先打开工程。")
-                        open_folder(path)
+                        out = studio.out()
+                        if not out or not out.is_dir():
+                            raise ValueError("输出目录尚未创建。")
+                        open_local_path(out)
+                    elif self.path == "/studio/open-artifact":
+                        studio.idle()
+                        if data.get("project_id") != studio.session:
+                            raise ValueError("工程已切换，请从当前列表打开文件。")
+                        out = studio.out()
+                        path = next((p for p in artifact_paths(out) if p.name == data["name"]), None) if out else None
+                        if path is None or path.resolve().parent != out:
+                            raise ValueError("找不到此工程文件。")
+                        open_local_path(path)
                     elif self.path == "/studio/quit":
                         studio.idle()
                         self.send_json(200, {})
