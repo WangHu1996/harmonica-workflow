@@ -16,16 +16,26 @@ from urllib.parse import parse_qs, quote, urlsplit
 import webbrowser
 
 from core import commands, project, workflow
+from exports.subtitles import DEFAULT_SCORE_FONT, available_score_fonts
 
 from .local_web import STATIC_DIR, LocalHandler
 
 
 FIELDS = ("folder", "out", "original", "score", "backing", "background", "record", "title")
-PICKERS = {"folder": set(), "out": set(), "score": {".txt"}, "original": workflow.AUDIO,
-           "backing": workflow.AUDIO, "record": workflow.AUDIO, "background": workflow.IMAGES | workflow.VIDEOS}
+PICKERS = {
+    "folder": ("选择歌曲目录", ()),
+    "out": ("选择输出目录", ()),
+    "score": ("选择简谱 TXT", (".txt",)),
+    "original": ("选择原曲", workflow.AUDIO),
+    "backing": ("选择伴奏", workflow.AUDIO),
+    "record": ("选择演奏录音", workflow.AUDIO),
+    "background": ("选择背景图或视频", workflow.IMAGES | workflow.VIDEOS),
+}
 EXPORTS = {"sheet", "video", "record", "alpha"}
 JOBS = EXPORTS | {"midi", "csv", "sheet_png", "preview", "export"}
-DEFAULT_SETTINGS = dict(style="默认", font_size=60, size="1920x1080", fps=30, fit="cover", badge=True, channel="png")
+APP_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SETTINGS = dict(style="默认", font_size=60, size="1920x1080", fps=30, fit="cover",
+                        badge=True, channel="png", score_font=DEFAULT_SCORE_FONT)
 
 
 def path_text(value):
@@ -84,11 +94,44 @@ def browse(kind, directory):
         folder = folder.parent
     if not folder.is_dir():
         raise ValueError(f"找不到目录：{folder}")
-    suffixes = PICKERS[kind]
+    _, suffixes = PICKERS[kind]
     items = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
     return dict(directory=str(folder), parent=str(folder.parent), entries=[
         dict(name=p.name, path=str(p), directory=p.is_dir()) for p in items
         if p.is_dir() or (suffixes and p.suffix.lower() in suffixes and p.is_file())])
+
+
+def picker_start(kind, value, song_folder):
+    """返回选择窗口的初始目录和文件名。尚未创建的路径从最近存在的父目录开始。"""
+    song = Path(song_folder).expanduser() if song_folder else APP_ROOT
+    if value:
+        path = Path(value).expanduser()
+        path = (APP_ROOT if kind == "folder" else song) / path
+        path = path.resolve()
+        if path.is_file() and path.suffix.lower() in PICKERS[kind][1]:
+            return path.parent, path.name
+        for candidate in (path, *path.parents):
+            if candidate.is_dir():
+                return candidate, ""
+    return (song.resolve() if song.is_dir() else APP_ROOT), ""
+
+
+def pick_path(kind, value, song_folder):
+    if kind not in PICKERS:
+        raise ValueError("未知素材类型。")
+    title, suffixes = PICKERS[kind]
+    directory, filename = picker_start(kind, value, song_folder)
+    if os.name == "nt":
+        try:
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("native_picker.py")),
+                 title, str(directory), filename, *sorted(suffixes)],
+                capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return {"path": json.loads(result.stdout) or None}
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            # 本机 Python 缺少 Tk 或桌面不可用时，仍可通过网页浏览。
+            pass
+    return {"directory": str(directory)}
 
 
 def artifact_paths(out):
@@ -103,7 +146,8 @@ def open_folder(path):
     if not path.is_dir():
         raise ValueError("目录尚未创建。")
     if os.name == "nt":
-        os.startfile(str(path))
+        from .explorer import show_in_explorer
+        show_in_explorer(path.resolve())
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -114,15 +158,17 @@ def validate_settings(values):
     if (settings["style"] not in workflow.STYLES or settings["fit"] not in commands.FITS
             or settings["channel"] not in ("png", "mov", "webm") or settings["size"] not in
             ("1920x1080", "1280x720", "2560x1440", "3840x2160") or type(settings["badge"]) is not bool
+            or settings["score_font"] not in available_score_fonts()
             or type(settings["font_size"]) is not int or not 18 <= settings["font_size"] <= 120
             or type(settings["fps"]) is not int or settings["fps"] not in (24, 25, 30, 50, 60)):
-        raise ValueError("请检查字号、分辨率、帧率和视频样式。")
+        raise ValueError("请检查字体、字号、分辨率、帧率和视频样式。")
     return settings
 
 
 class Studio:
     def __init__(self, initial):
         self.lock = threading.RLock()
+        self.picker_lock = threading.Lock()
         self.token = secrets.token_urlsafe(24)
         self.fields = dict.fromkeys(FIELDS, "")
         self.settings = DEFAULT_SETTINGS.copy()
@@ -181,7 +227,8 @@ class Studio:
                  for p in artifact_paths(out)] if out else []
         folder = Path(self.fields["folder"]).expanduser() if self.fields["folder"] else None
         record = self.asset("record")
-        return dict(key=self.token, fields=self.fields.copy(), settings=self.settings.copy(), ready=ready,
+        return dict(key=self.token, fields=self.fields.copy(), settings=self.settings.copy(),
+                    score_fonts=available_score_fonts(), ready=ready,
                     midi=midi, calibrated=calibrated, review=url if midi else None,
                     practice=url+"practice" if calibrated else None, files=files,
                     folder_exists=bool(folder and folder.is_dir()), out_exists=bool(out and out.is_dir()),
@@ -249,7 +296,8 @@ class Studio:
                                   root, out, score=fields["score"], original=fields["original"],
                                   backing=fields["backing"], title=fields["title"], background=background,
                                   background_video=Path(background).suffix.lower() in workflow.VIDEOS,
-                                  no_video=True, **{k: v for k, v in settings.items() if k != "channel"})
+                                  no_video=True, **{k: v for k, v in settings.items()
+                                                     if k not in ("channel", "score_font")})
         if doc.is_file():
             inputs = project.read_project(doc).get("auto_inputs") or {}
             for key in ("bpm", "source_shift"):
@@ -285,7 +333,7 @@ class Studio:
         motion = background is not None and background.suffix.lower() in workflow.VIDEOS
         picture, background_video = (None, background) if motion else (background, None)
         size, fps, fit = (settings[key] for key in ("size", "fps", "fit"))
-        stages = {"sheet": "导出简谱 PNG 和 PDF", "sheet_png": "导出简谱图片", "video": "生成伴奏视频",
+        stages = {"sheet": "导出简谱 PDF", "sheet_png": "导出简谱图片", "video": "生成伴奏视频",
                   "record": "生成录音视频", "alpha": "导出透明字幕通道", "preview": "生成样式预览"}
         record = root / Path(fields["record"]).expanduser() if fields["record"] else None
         if "record" in tasks and (not record or not record.is_file()):
@@ -294,7 +342,8 @@ class Studio:
             ass = Path(temporary) / "score.ass"
             if any(task not in ("sheet", "sheet_png") for task in tasks):
                 layout = {**data.get("layout", {}), **workflow.STYLES[settings["style"]],
-                          "font_size": settings["font_size"], "badge": settings["badge"]}
+                          "font_size": settings["font_size"], "badge": settings["badge"],
+                          "score_font": settings["score_font"]}
                 render_data = {**data, "title": title, "layout": layout}
                 body = make_ass(render_data, max(2.4, 3*data.get("beat_seconds", .5)), 160)
                 body += badge_event(render_data, duration+intro)
@@ -306,7 +355,8 @@ class Studio:
                 label = stages[task]
                 self.progress(100*index/len(tasks), label)
                 if task in ("sheet", "sheet_png"):
-                    outputs = render_file(doc, out, title, pdf=task == "sheet")
+                    outputs = render_file(doc, out, title, pdf=task == "sheet", png=task == "sheet_png",
+                                          score_font=settings["score_font"])
                 elif task == "preview":
                     target = out / "样式预览.png"
                     preview(ass, target, data["notes"][0]["start"]+intro+.5,
@@ -402,6 +452,17 @@ def serve(initial="", no_browser=False):
                 data = json.loads(self.rfile.read(size))
                 if self.path == "/studio/browse":
                     return self.send_json(200, browse(data["kind"], path_text(data.get("directory", ""))))
+                if self.path == "/studio/pick":
+                    with studio.lock:
+                        studio.idle()
+                        song_folder = studio.fields["folder"]
+                    if not studio.picker_lock.acquire(blocking=False):
+                        raise ValueError("本机已打开选择窗口，请先完成选择或取消。")
+                    try:
+                        result = pick_path(data["kind"], path_text(data.get("path", "")), song_folder)
+                    finally:
+                        studio.picker_lock.release()
+                    return self.send_json(200, result)
                 with studio.lock:
                     if self.path == "/studio/open":
                         studio.select(data["folder"])

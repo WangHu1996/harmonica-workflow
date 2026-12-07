@@ -5,12 +5,13 @@ sheet matches what is heard. Output is one PNG per A4 page, drawn with Pillow.
 """
 from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw, ImageFont
 
 from core.project import read_project
 
-from .subtitles import SCORE_FONT, value_marks
+from .subtitles import SCORE_FONT, score_typeface, value_marks
 
 PAGE = (1240, 1754)          # A4 at 150 dpi
 MARGIN = 84
@@ -19,8 +20,8 @@ SMALL = 24
 TITLE = 44
 
 @lru_cache(maxsize=16)
-def font(size):
-    return ImageFont.truetype(str(SCORE_FONT), size)
+def font(size, path=SCORE_FONT):
+    return ImageFont.truetype(str(path), size)
 
 
 def label(note):
@@ -86,14 +87,15 @@ def symbol_width(sym):
     return .95 + .55 * dashes + .30 * dots + (.34 if sym["acc"] else 0.)
 
 
-def draw_symbol(draw, x, y, em, sym):
+def draw_symbol(draw, x, y, em, sym, typeface):
     """Draw one numbered symbol centred at x, baseline centred at y. Returns its width."""
     lines, dots, dashes = value_marks(sym["beats"])
     w = em * symbol_width(sym)
     cx = x + em * .48
     if sym["acc"]:
-        draw.text((cx - em * .44, y), sym["acc"], font=font(round(em * .55)), fill=(20, 20, 20), anchor="mm")
-    draw.text((cx, y), sym["digit"], font=font(round(em)), fill=(20, 20, 20), anchor="mm")
+        draw.text((cx - em * .44, y), sym["acc"], font=font(round(em * .55), typeface),
+                  fill=(20, 20, 20), anchor="mm")
+    draw.text((cx, y), sym["digit"], font=font(round(em), typeface), fill=(20, 20, 20), anchor="mm")
     r = max(2, round(em * .07))
     for k in range(abs(sym["oct"])):
         dy = (y - em * .60 - k * (2 * r + 3)) if sym["oct"] > 0 else (y + em * .74 + k * (2 * r + 3))
@@ -112,7 +114,8 @@ def draw_symbol(draw, x, y, em, sym):
     return w
 
 
-def render(data, out_dir, title=None):
+def render(data, out_dir, title=None, score_font=None):
+    _, typeface = score_typeface(score_font)
     meter = float(data.get("meter") or 4.0)
     beat_seconds = float(data.get("beat_seconds") or .5)
     notes = sorted(data["notes"], key=lambda n: n["start"])
@@ -151,7 +154,7 @@ def render(data, out_dir, title=None):
     for bar_no in range(last + 1):
         bar_w = (.7 + sum(symbol_width(s) for s in bars.get(bar_no, []))) * em
         if line and width + bar_w > avail:
-            y = draw_line(draw, bars, line, MARGIN, y, em)
+            y = draw_line(draw, bars, line, MARGIN, y, em, typeface)
             line, width = [], 0.
             if y > PAGE[1] - MARGIN - em * 2.2:
                 path = out_dir / f"{title} 简谱_{page_no}.png"
@@ -162,7 +165,7 @@ def render(data, out_dir, title=None):
         line.append(bar_no)
         width += bar_w
     if line:
-        y = draw_line(draw, bars, line, MARGIN, y, em)
+        draw_line(draw, bars, line, MARGIN, y, em, typeface)
 
     path = out_dir / f"{title} 简谱_{page_no}.png"
     img.save(path)
@@ -170,28 +173,45 @@ def render(data, out_dir, title=None):
     return pages
 
 
-def draw_line(draw, bars, bar_numbers, left, y, em):
+def draw_line(draw, bars, bar_numbers, left, y, em, typeface):
     x = left + 40
-    draw.text((left, y), str(bar_numbers[0] + 1), font=font(round(em * .40)),
+    draw.text((left, y), str(bar_numbers[0] + 1), font=font(round(em * .40), typeface),
               fill=(130, 130, 130), anchor="lm")
     for bar_no in bar_numbers:
         for sym in bars.get(bar_no, []):
-            x += draw_symbol(draw, x, y, em, sym)
+            x += draw_symbol(draw, x, y, em, sym, typeface)
         draw.line((x + em * .18, y - em * .70, x + em * .18, y + em * .70), fill=(45, 45, 45), width=2)
         x += em * .55
     return y + em * 2.25
 
 
-def render_file(json_path, out_dir=None, title=None, pdf=False):
+def _save_pdf(pages, target):
+    # 关闭每个源 PNG 文件，以便 Windows 上立即清理仅用于生成 PDF 的临时目录。
+    images = []
+    try:
+        for page in pages:
+            with Image.open(page) as image:
+                images.append(image.convert("RGB"))
+        first, *rest = images
+        first.save(target, save_all=True, append_images=rest, resolution=150)
+    finally:
+        for image in images:
+            image.close()
+
+
+def render_file(json_path, out_dir=None, title=None, pdf=False, *, png=True, score_font=None):
     path = Path(json_path)
     data = read_project(path)
     title = title or data.get("title") or path.parent.parent.name
-    pages = render(data, out_dir or path.parent, title)
-    if pdf and pages:
-        # 多页 PNG 合并成一个 PDF，方便打印或发给别人。
-        first = Image.open(pages[0]).convert("RGB")
-        rest = [Image.open(p).convert("RGB") for p in pages[1:]]
-        target = Path(pages[0]).parent / f"{title} 简谱.pdf"
-        first.save(target, save_all=True, append_images=rest)
-        pages = pages + [target]
+    folder = Path(out_dir) if out_dir else path.parent
+    target = folder / f"{title} 简谱.pdf"
+    if pdf and not png:
+        folder.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=folder) as temporary:
+            _save_pdf(render(data, temporary, title, score_font), target)
+        return [target]
+    pages = render(data, folder, title, score_font)
+    if pdf:
+        _save_pdf(pages, target)
+        pages.append(target)
     return pages

@@ -760,8 +760,9 @@ async function play(start, end) {
     const layer = el('track').value;
     const synth = layer === 'off' || el('synth').checked;
     const program = midiProgram;
-    const [events, tone] = await Promise.all([synth ? midiEvents() : null,
-      synth ? loadMidiTone(program) : null, context.resume()]);
+    const tone = midiTones.get(program);
+    const [events, sample] = await Promise.all([synth ? midiEvents() : null,
+      synth && !tone.synth ? loadMidiTone(program) : null, context.resume()]);
     if (request !== playRequest) return;
     if (events && program !== midiProgram) return play(start, end);
     const max = timelineEnd();
@@ -785,15 +786,14 @@ async function play(start, end) {
       nodes.push(track);
     }
     if (events) {
-      const {sustain} = midiTones.get(program);
       for (const n of events) {
         if (n.start >= end) break;
         const left = Math.max(start, n.start), right = Math.min(end, n.end);
         if (right <= left) continue;
         const p = useOriginal ? n.pitch - (data.backing_shift || 0) : n.pitch;
         const at = clock+(left-start)/rate, len = (right-left)/rate;
-        const voice = startMidiSample(context, mixer.midi, tone, sustain, p, at, len, left-n.start, rate);
-        if (voice) nodes.push(voice.source);
+        const voice = startMidiVoice(context, mixer.midi, tone, sample, p, at, len, left-n.start, rate);
+        if (voice) nodes.push(...voice.sources);
       }
     }
     if (el('click').checked) {

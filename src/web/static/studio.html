@@ -57,8 +57,6 @@
         </div>
         <div class="actions">
           <button class="strong" data-job="midi" disabled>生成 MIDI</button>
-          <a id="reviewAction" class="action-link" aria-disabled="true">校准 MIDI</a>
-          <a id="practiceAction" class="action-link" aria-disabled="true">乐句练习</a>
           <button data-job="csv" disabled>导出 CSV</button>
         </div>
       </section>
@@ -70,6 +68,7 @@
         <fieldset id="exportOptions" disabled>
           <div class="settings">
             <label>字幕样式 <select id="style"><option>默认</option><option>大字</option><option>紧凑</option><option>靠下</option></select></label>
+            <label>谱面字体 <select id="score_font"></select></label>
             <label>字号 <input id="font_size" type="number" min="18" max="120" required></label>
             <label>画面尺寸 <select id="size"><option>1280x720</option><option>1920x1080</option><option>2560x1440</option><option>3840x2160</option></select></label>
             <label>帧率 <select id="fps"><option>24</option><option>25</option><option>30</option><option>50</option><option>60</option></select></label>
@@ -85,7 +84,7 @@
         <fieldset id="exportTasks" disabled>
           <div class="export-row">
             <label class="check"><input type="checkbox" value="sheet" name="export" checked> 简谱</label>
-            <div class="actions"><button data-job="sheet_png" disabled>导出 PNG</button><button data-job="sheet" disabled>导出 PNG 和 PDF</button></div>
+            <div class="actions"><button data-job="sheet_png" disabled>导出 PNG</button><button data-job="sheet" disabled>导出 PDF</button></div>
           </div>
           <div class="export-row">
             <label class="check"><input type="checkbox" value="video" name="export" checked> 伴奏视频</label>

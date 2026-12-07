@@ -23,11 +23,11 @@ class ReviewAudioTests(unittest.TestCase):
             {"phrase": 7, "pitch": 67, "label": "5", "beat_start": 5., "beats": 1.},
         ]}
         self.assertEqual(practice_score(data), [
-            {"id": 2, "notes": [
+            {"id": 2, "start": .75, "notes": [
                 {"start": 0., "end": .25, "pitch": 68, "key": 4, "label": "#4"},
                 {"start": .5, "end": 1., "pitch": 72, "key": 1, "label": "[1]"},
             ]},
-            {"id": 7, "notes": [{"start": 0., "end": .5, "pitch": 67, "key": 5, "label": "5"}]},
+            {"id": 7, "start": 2.75, "notes": [{"start": 0., "end": .5, "pitch": 67, "key": 5, "label": "5"}]},
         ])
 
     def test_midi_keeps_backing_zero_and_grid(self):

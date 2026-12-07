@@ -9,7 +9,7 @@ MIDI_SUBDIVISION = 8
 DEFAULT_MIDI_PROGRAM = 22
 # (General MIDI 编号, 音色名称, 试听采样是否循环延音)
 MIDI_TONES = (
-    (22, "口琴", True), (0, "三角钢琴", False), (21, "手风琴", True),
+    (22, "口琴2", True), (0, "三角钢琴", False), (21, "手风琴", True),
     (24, "古典吉他", False), (40, "小提琴", True), (65, "中音萨克斯", True),
     (71, "单簧管", True), (73, "长笛", True),
 )

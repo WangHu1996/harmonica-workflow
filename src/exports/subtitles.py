@@ -11,7 +11,25 @@ from core.ffmpeg import ffmpeg
 
 
 SCORE_FONT = Path(__file__).with_name("fonts") / "NotoSansCJKsc-Regular.otf"
+WINDOWS_FONTS = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts"
+SCORE_FONTS = {
+    "arial": ("Arial 粗体（旧版）", "Arial", WINDOWS_FONTS / "arialbd.ttf"),
+    "yahei": ("微软雅黑粗体", "Microsoft YaHei", WINDOWS_FONTS / "msyhbd.ttc"),
+    "noto": ("Noto Sans CJK SC", "Noto Sans CJK SC", SCORE_FONT),
+}
+DEFAULT_SCORE_FONT = "arial" if os.name == "nt" and SCORE_FONTS["arial"][2].is_file() else "noto"
 ASS_FILTER = "ass=score.ass:fontsdir=fonts"
+
+
+def available_score_fonts():
+    return {key: label for key, (label, _, path) in SCORE_FONTS.items()
+            if key == "noto" or (os.name == "nt" and path.is_file())}
+
+
+def score_typeface(key):
+    """返回 libass 字体族和打印简谱用的字体文件。"""
+    _, family, path = SCORE_FONTS[key if key in available_score_fonts() else "noto"]
+    return family, path
 
 
 # ASS 的逻辑画布是 1920×1080；下面的字幕坐标、描边宽度与字号都以这套坐标为基准。
@@ -24,7 +42,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Notes,Noto Sans CJK SC,80,&H00F5F0E8,&H00F5F0E8,&H00332119,&H88000000,-1,0,0,0,100,100,0,0,1,3,0,5,0,0,0,1
+Style: Notes,{family},80,&H00F5F0E8,&H00F5F0E8,&H00332119,&H88000000,-1,0,0,0,100,100,0,0,1,3,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -259,7 +277,8 @@ def compact_ass(groups, schedule, data, settings):
                     events.append(event(3,a,finish,
                                         geometry+rf"\fad(0,{fade_out})"+sweep,text))
         offset += len(group)
-    return HEADER + "\n".join(events) + "\n"
+    family, _ = score_typeface(settings.get("score_font"))
+    return HEADER.format(family=family) + "\n".join(events) + "\n"
 
 
 def make_ass(data, lead, fade, layout=None):
@@ -372,7 +391,10 @@ def _stage_ass(ass, work):
     folder = Path(work)
     fonts = folder / "fonts"
     fonts.mkdir()
-    shutil.copyfile(SCORE_FONT, fonts / SCORE_FONT.name)
+    body = Path(ass).read_text(encoding="utf-8-sig")
+    for _, family, path in SCORE_FONTS.values():
+        if path == SCORE_FONT or (f"Style: Notes,{family}," in body and path.is_file()):
+            shutil.copyfile(path, fonts / path.name)
     shutil.copyfile(ass, folder / "score.ass")
 
 
@@ -488,4 +510,4 @@ def badge_event(data, end_seconds):
     seconds = max(0.0, float(end_seconds))
     stamp = f"{int(seconds // 3600)}:{int(seconds % 3600 // 60):02d}:{seconds % 60:05.2f}"
     return (f"Dialogue: 0,0:00:00.00,{stamp},Notes,,0,0,0,,"
-            f"{{\\an7\\pos(40,40)\\fs34\\b0\\c&HFFFFFF&\\bord2}}{text}\n")
+            f"{{\\an7\\pos(40,40)\\fnNoto Sans CJK SC\\fs34\\b0\\c&HFFFFFF&\\bord2}}{text}\n")

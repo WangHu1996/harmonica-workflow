@@ -13,13 +13,15 @@ from pathlib import Path
 from audio.review_audio import audio_for_review, playback_grid, wav_bytes
 from core.project import calibration_state, compact_note, compact_project, notes_by_phrase, read_project
 from core.workflow import project_lock, save_calibrated_project, write_json, write_project
-from exports.midi import DEFAULT_MIDI_PROGRAM, MIDI_TONES, midi_bytes, standard_midi
+from exports.midi import MIDI_TONES, midi_bytes, standard_midi
 from exports.subtitles import make_ass
 
 from .local_web import STATIC_DIR, LocalHandler
 
 
 MIXER_TRACKS = ("original", "backing", "midi", "click")
+# 网页合成音没有独立的 GM Program。省略工程的 midi_program 时，网页用口琴1，MIDI 文件仍用 GM 22。
+HARMONICA_SYNTH = -1
 
 
 # 浏览器按从 1 开始的音符序号提交起止秒数。修改作用于读出的工程对象，通过整曲检查后才落盘。
@@ -157,12 +159,14 @@ def practice_score(data):
         if key and event["end"] > event["start"]:
             phrases.setdefault(note["phrase"], []).append(dict(
                 start=event["start"], end=event["end"], pitch=event["pitch"], key=int(key[0]), label=note["label"]))
-    for notes in phrases.values():
+    result = []
+    for phrase, notes in phrases.items():
         start = notes[0]["start"]
         for note in notes:
             note["start"] -= start
             note["end"] -= start
-    return [dict(id=phrase, notes=notes) for phrase, notes in phrases.items()]
+        result.append(dict(id=phrase, start=start, notes=notes))
+    return result
 
 
 def build_handler(project, original_override=None, *, studio=False):
@@ -200,9 +204,10 @@ def build_handler(project, original_override=None, *, studio=False):
     mixer_settings = doc.with_name("review-mixer.json")
     midi_file = doc.with_name("melody.mid")
     tones = [dict(program=program, label=label, sustain=sustain) for program, label, sustain in MIDI_TONES]
-    tone_programs = {tone["program"] for tone in tones}
     tone_folder = STATIC_DIR / "midi_tones"
-    tone_assets = {f"/midi-tone/{program}": tone_folder / f"{program}.mp3" for program in tone_programs}
+    tone_assets = {f"/midi-tone/{program}": tone_folder / f"{program}.mp3" for program, _, _ in MIDI_TONES}
+    tones.insert(0, dict(program=HARMONICA_SYNTH, label="口琴1", synth=True))
+    tone_programs = {tone["program"] for tone in tones}
 
     def project_grid(data):
         _, initial_grid, _, _ = review_audio()
@@ -244,7 +249,7 @@ def build_handler(project, original_override=None, *, studio=False):
                     raw = doc.read_bytes()
                     project_data = compact_project(json.loads(raw.decode("utf-8-sig")))
                     return self.send_json(200, dict(project=project_data, grid=project_grid(project_data), origin=origin, alignment=kind,
-                                          mixer=read_mixer(), midi_tones=tones, default_midi_program=DEFAULT_MIDI_PROGRAM,
+                                          mixer=read_mixer(), midi_tones=tones, default_midi_program=HARMONICA_SYNTH,
                                           has_midi=midi_file.is_file(),
                                           revision=hashlib.sha256(raw).hexdigest(), token=token))
                 except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
@@ -257,9 +262,11 @@ def build_handler(project, original_override=None, *, studio=False):
                         if not midi_file.is_file() or not calibration_state(data)[2]:
                             return self.send_json(409, {"error": "请先生成 MIDI 并确认整曲已校准。"})
                         phrases = practice_score(data)
-                    program = data.get("midi_program", DEFAULT_MIDI_PROGRAM)
-                    tone = next((tone for tone in tones if tone["program"] == program), tones[0])
-                    return self.send_json(200, dict(phrases=phrases, beat=data.get("beat_seconds", .5), tone=tone,
+                    program = data.get("midi_program", HARMONICA_SYNTH)
+                    return self.send_json(200, dict(phrases=phrases, beat=data.get("beat_seconds", .5),
+                                                  midi_tones=tones, midi_program=program,
+                                                  has_backing=target.is_file(),
+                                                  backing_level=read_mixer().get("backing", 65),
                                                   title=data.get("title") or original.stem,
                                                   revision=hashlib.sha256(raw).hexdigest()))
                 except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -287,12 +294,12 @@ def build_handler(project, original_override=None, *, studio=False):
                     if req["revision"] != hashlib.sha256(raw).hexdigest():
                         return self.send_json(409, {"error": "另一处已修改时间表，请刷新后重试。"})
                     data = compact_project(json.loads(raw.decode("utf-8-sig")))
-                    saved_program = data.get("midi_program", DEFAULT_MIDI_PROGRAM)
+                    saved_program = data.get("midi_program", HARMONICA_SYNTH)
                     program = req.get("midi_program", saved_program)
                     if "midi_program" in req:
                         if type(program) is not int or program not in tone_programs:
                             raise ValueError("请选择可用的 MIDI 音色。")
-                        if program == DEFAULT_MIDI_PROGRAM:
+                        if program == HARMONICA_SYNTH:
                             data.pop("midi_program", None)
                         else:
                             data["midi_program"] = program

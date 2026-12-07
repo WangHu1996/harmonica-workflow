@@ -5,7 +5,7 @@ const canvas = el('fallingNotes');
 const keys = [];
 const tones = new Map(), attempts = new Map();
 const keyPitches = [60, 62, 64, 65, 67, 69, 71];
-let score, audio, output, game, loading = false;
+let score, audio, output, game, backingBuffer, loading = false;
 
 function status(text) { el('status').textContent = text; }
 function phrase() { return score?.phrases[el('phrase').selectedIndex]; }
@@ -15,7 +15,8 @@ function duration(notes) { return Math.max(0, ...notes.map(note => note.end)); }
 
 function controls() {
   const locked = loading || !!game, ready = !!phrase();
-  for (const id of ['begin', 'reference', 'speed', 'phrase']) el(id).disabled = locked || !ready;
+  for (const id of ['begin', 'reference', 'speed', 'phrase', 'midiProgram']) el(id).disabled = locked || !ready;
+  el('backing').disabled = locked || !ready || !score.has_backing;
   el('replay').disabled = locked || !attempt()?.notes.length;
   el('stop').disabled = !game;
   keys.forEach(button => { button.disabled = game?.mode !== 'practice'; });
@@ -43,8 +44,13 @@ async function loadScore() {
   if (score?.revision !== fresh.revision) {
     attempts.clear();
     const wanted = new URLSearchParams(location.hash.slice(1)).get('phrase');
+    const program = el('midiProgram').value;
     score = fresh;
     el('songTitle').textContent = score.title;
+    el('midiProgram').replaceChildren(...score.midi_tones.map(tone => new Option(tone.label, tone.program)));
+    if (score.midi_tones.some(tone => String(tone.program) === program)) el('midiProgram').value = program;
+    else if (score.midi_tones.some(tone => tone.program === score.midi_program)) el('midiProgram').value = score.midi_program;
+    if (!score.has_backing) el('backing').checked = false;
     el('phrase').replaceChildren(...score.phrases.map(({id,notes}, index) =>
       new Option(`第 ${index+1} 句 · ${notes.length} 音`, String(id))));
     if (score.phrases.some(item => String(item.id) === wanted)) el('phrase').value = wanted;
@@ -62,6 +68,30 @@ async function bank(program) {
     tones.set(program, loaded);
   }
   return tones.get(program);
+}
+
+async function loadBacking() {
+  if (!backingBuffer) {
+    backingBuffer = fetch('soundtrack').then(async response => {
+      if (!response.ok) throw Error('无法读取伴奏音轨。');
+      return audio.decodeAudioData(await response.arrayBuffer());
+    }).catch(error => { backingBuffer = null; throw error; });
+  }
+  return backingBuffer;
+}
+
+function startBacking(run, buffer) {
+  // 伴奏使用校准工程中的绝对时间。乐句音符则以首音为零，两者共享同一个播放时钟。
+  const offset = Math.max(0, run.chart.start + Math.min(0, run.notes[0].start));
+  const end = Math.min(buffer.duration, run.chart.start + duration(run.notes));
+  if (end <= offset) return;
+  const track = audio.createBufferSource(), gain = audio.createGain();
+  track.buffer = buffer;
+  track.playbackRate.value = run.speed;
+  gain.gain.value = score.backing_level / 100;
+  track.connect(gain).connect(output);
+  track.start(run.start + (offset-run.chart.start)/run.speed, offset, end-offset);
+  run.nodes.push(track);
 }
 
 function clickAt(time, strong) {
@@ -92,22 +122,25 @@ async function start(mode) {
       status('请先完成一次练习。');
       return;
     }
-    const {program, sustain} = score.tone;
-    const sample = await bank(program);
+    const tone = score.midi_tones.find(tone => tone.program === Number(el('midiProgram').value));
+    const [sample, backing] = await Promise.all([
+      tone.synth ? null : bank(tone.program), el('backing').checked ? loadBacking() : null
+    ]);
     const notes = mode === 'replay' ? last.notes : chart.notes;
     const speed = mode === 'replay' ? last.speed : Number(el('speed').value);
     const lead = mode === 'practice' ? 3*score.beat : Math.max(0, -notes[0].start);
-    game = {mode, chart, notes, speed, start:audio.currentTime+.08+lead/speed, sample, sustain,
+    game = {mode, chart, notes, speed, start:audio.currentTime+.08+lead/speed, sample, tone,
             deadline:duration(notes)+(mode === 'practice' ? .45 : .06)*speed,
             nodes:[], held:new Map(), hits:new Set(), recorded:[], frame:null};
+    if (backing) startBacking(game, backing);
     if (mode === 'practice') {
       for (let beat = 3; beat > 0; beat--) game.nodes.push(clickAt(game.start-beat*score.beat/speed, beat === 3));
       canvas.focus({preventScroll:true});
     } else {
       for (const note of notes) {
-        const voice = startMidiSample(audio, output, sample, sustain, note.pitch,
+        const voice = startMidiVoice(audio, output, tone, sample, note.pitch,
           game.start + note.start/speed, (note.end-note.start)/speed, 0, speed);
-        if (voice) game.nodes.push(voice.source);
+        if (voice) game.nodes.push(...voice.sources);
       }
     }
     game.frame = requestAnimationFrame(step);
@@ -135,7 +168,7 @@ function press(key) {
   });
   if (hit >= 0) run.hits.add(hit);
   const pitch = run.chart.notes[hit]?.pitch ?? sameKey?.pitch ?? keyPitches[key-1];
-  const voice = startMidiSample(audio, output, run.sample, run.sustain, pitch, audio.currentTime);
+  const voice = startMidiVoice(audio, output, run.tone, run.sample, pitch, audio.currentTime, Infinity, 0, run.speed);
   const played = {key, pitch, label:run.chart.notes[hit]?.label ?? String(key), start:time, end:time, hit};
   run.recorded.push(played);
   run.held.set(key, {played, voice});

@@ -4,7 +4,7 @@ const el = id => document.getElementById(id);
 const onExport = location.pathname === '/export';
 const jobs = {
   midi: '生成 MIDI', csv: '导出 CSV', preview: '样式预览', sheet_png: '导出简谱 PNG',
-  sheet: '导出简谱', video: '导出伴奏视频', record: '导出录音视频',
+  sheet: '导出简谱 PDF', video: '导出伴奏视频', record: '导出录音视频',
   alpha: '导出透明字幕', export: '一键导出'
 };
 const jobButtons = [...document.querySelectorAll('[data-job]')];
@@ -45,6 +45,7 @@ function showError(message) {
 
 function applyForm() {
   for (const [key, value] of Object.entries(state.fields)) el(key).value = value;
+  el('score_font').replaceChildren(...Object.entries(state.score_fonts).map(([id, label]) => new Option(label, id)));
   for (const [key, value] of Object.entries(state.settings)) {
     if (key === 'badge') el(key).checked = value;
     else el(key).value = value;
@@ -129,8 +130,8 @@ function render() {
   el('exportSong').textContent = state.fields.title;
   el('midiState').textContent = changedOut ? '输出目录待应用' : !midi ? '尚未生成' :
     calibrated ? '整曲已校准' : '已生成，待校准';
-  for (const id of ['reviewTab', 'reviewAction']) setLink(id, busy || changedOut ? null : review);
-  for (const id of ['practiceTab', 'practiceAction']) setLink(id, busy || changedOut ? null : practice);
+  setLink('reviewTab', busy || changedOut ? null : review);
+  setLink('practiceTab', busy || changedOut ? null : practice);
   exportChecks.find(input => input.value === 'record').disabled = !record_exists;
   for (const button of jobButtons) {
     const name = button.dataset.job;
@@ -189,11 +190,9 @@ async function refresh() {
   }
 }
 
-function openProject(folder) {
-  return perform(async () => {
-    state = await request('open', {folder});
-    applyForm();
-  });
+async function openProject(folder) {
+  state = await request('open', {folder});
+  applyForm();
 }
 
 async function saveConfig() {
@@ -260,29 +259,36 @@ async function browse(directory) {
   }
 }
 
+async function applyChoice(kind, path) {
+  if (kind === 'folder') return openProject(path);
+  el(kind).value = path;
+  if (kind === 'out') await saveConfig();
+  if (kind === 'original' && el('singleTrack').checked) el('backing').value = path;
+}
+
 function choose(path) {
   const kind = pickerKind;
   picker.close();
-  el(kind).value = path;
-  if (kind === 'folder') openProject(path);
-  else if (kind === 'out') perform(saveConfig);
-  else {
-    if (kind === 'original' && el('singleTrack').checked) el('backing').value = path;
-    render();
-  }
+  perform(() => applyChoice(kind, path));
 }
 
 for (const button of document.querySelectorAll('[data-browse]')) {
-  button.onclick = () => {
-    pickerKind = button.dataset.browse;
-    const label = document.querySelector(`label[for="${pickerKind}"]`).textContent;
+  button.onclick = () => perform(async () => {
+    const kind = button.dataset.browse;
+    const result = await request('pick', {kind, path: el(kind).value.trim()});
+    if (result.path) {
+      await applyChoice(kind, result.path);
+      return;
+    }
+    if (!result.directory) return; // 系统对话框已取消。
+    pickerKind = kind;
+    const label = document.querySelector(`label[for="${kind}"]`).textContent;
     el('pickerTitle').textContent = '选择' + label;
-    el('chooseDir').hidden = !dirKinds.has(pickerKind);
+    el('chooseDir').hidden = !dirKinds.has(kind);
     el('pickerList').replaceChildren();
     picker.showModal();
-    const path = el(pickerKind).value.trim();
-    browse(pickerKind === 'folder' ? path || state.fields.folder : state.fields.folder || path);
-  };
+    browse(result.directory);
+  });
 }
 el('closePicker').onclick = () => picker.close();
 el('pickerForm').onsubmit = event => {
@@ -294,7 +300,7 @@ el('pickerHome').onclick = () => browse('');
 el('chooseDir').onclick = () => choose(listing.directory);
 el('folder').oninput = render;
 el('out').oninput = render;
-el('openProject').onclick = () => openProject(el('folder').value);
+el('openProject').onclick = () => perform(() => openProject(el('folder').value));
 el('applyOut').onclick = () => perform(saveConfig);
 el('folder').onkeydown = event => { if (event.key === 'Enter') el('openProject').click(); };
 el('out').onkeydown = event => { if (event.key === 'Enter') el('applyOut').click(); };
@@ -326,7 +332,7 @@ el('quit').onclick = () => perform(async () => {
   closed = true;
   showError('本地工作台已停止，可以关闭此页面。');
 });
-for (const id of ['projectTab', 'reviewTab', 'practiceTab', 'exportTab', 'reviewAction', 'practiceAction']) {
+for (const id of ['projectTab', 'reviewTab', 'practiceTab', 'exportTab']) {
   el(id).addEventListener('click', event => {
     const url = event.currentTarget.href;
     if (!url || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
