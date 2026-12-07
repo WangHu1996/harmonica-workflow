@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -14,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BUNDLES = ROOT / "vendor" / "ffmpeg"
 SYSTEMS = {"win32": "windows", "darwin": "macos", "linux": "linux"}
 ARCHITECTURES = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+# 从 pythonw 启动的工作台没有控制台，FFmpeg 子进程也直接在后台运行。
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
 def _cache_root():

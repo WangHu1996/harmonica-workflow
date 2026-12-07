@@ -7,7 +7,7 @@ from itertools import groupby
 from fractions import Fraction
 from pathlib import Path
 
-from core.ffmpeg import ffmpeg
+from core.ffmpeg import NO_WINDOW, ffmpeg
 
 
 SCORE_FONT = Path(__file__).with_name("fonts") / "NotoSansCJKsc-Regular.otf"
@@ -354,9 +354,6 @@ def _tile_image(source, width, height, work):
     return target
 
 
-NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-
-
 def _run_with_progress(cmd, total, progress, cwd):
     """Run ffmpeg and report real progress from -progress pipe:1."""
     if progress is None:
@@ -492,7 +489,7 @@ def preview(ass, output, time, background=None, background_video=None, size="192
             source = ["-itsoffset", f"{time:.3f}", "-f", "lavfi", "-i", f"color=c=0x192631:s={size}:r=30"]
             filters = ASS_FILTER
         subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *source, "-vf", filters,
-                        "-frames:v", "1", "preview.png"], cwd=work, check=True)
+                        "-frames:v", "1", "preview.png"], cwd=work, check=True, **NO_WINDOW)
         (Path(work) / "preview.png").replace(output)
 
 

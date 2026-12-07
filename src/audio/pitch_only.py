@@ -4,7 +4,7 @@ import subprocess
 
 import numpy as np
 
-from core.ffmpeg import ffmpeg
+from core.ffmpeg import NO_WINDOW, ffmpeg
 
 from .alignment import RATE, audio_features, mapping, pitch_shift, transpose
 
@@ -58,7 +58,7 @@ def read_compact(path):
 # 从第一条音轨解码出 16 kHz 单声道浮点样本。这里的采样率用于分析，成片仍读取原始音轨文件。
 def decode(path):
     raw = subprocess.check_output([ffmpeg(), "-v", "error", "-nostdin", "-i", str(path),
-                                   "-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"])
+                                   "-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"], **NO_WINDOW)
     x = np.frombuffer(raw, dtype="<f4")
     if len(x) < RATE or not np.isfinite(x).all() or np.max(abs(x)) < 1e-6:
         raise ValueError(f"No usable audio in {path}")

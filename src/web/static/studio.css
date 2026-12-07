@@ -22,6 +22,7 @@
 .studio p{margin:8px 0;line-height:1.5}
 .studio .error{color:#8a3832}
 .paths{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:9px 14px}
+.studio .export-background{margin-bottom:12px}
 .path{display:flex;align-items:center;gap:6px;min-width:0}
 .path input:not([type=checkbox]){flex:1;min-width:0}
 .path button,.check{white-space:nowrap}

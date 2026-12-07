@@ -45,8 +45,8 @@
             <input id="backing" spellcheck="false"><button data-browse="backing">选择…</button>
             <label class="check"><input id="singleTrack" type="checkbox"> 用原曲作伴奏</label>
           </div>
-          <label for="background">背景图或视频</label>
-          <div class="path"><input id="background" spellcheck="false"><button data-browse="background">选择…</button></div>
+          <label id="backgroundLabel" for="background">背景图或视频</label>
+          <div id="backgroundPath" class="path"><input id="background" spellcheck="false"><button data-browse="background">选择…</button></div>
           <label for="record">演奏录音</label>
           <div class="path"><input id="record" spellcheck="false"><button data-browse="record">选择…</button></div>
         </fieldset>
@@ -65,6 +65,7 @@
       <section>
         <div class="section-heading"><h2>导出</h2><span id="exportSong" class="muted"></span></div>
         <p id="exportHint" class="muted" hidden>请先在工程页生成 MIDI。</p>
+        <fieldset id="exportBackground" class="paths export-background" disabled></fieldset>
         <fieldset id="exportOptions" disabled>
           <div class="settings">
             <label>字幕样式 <select id="style"><option>默认</option><option>大字</option><option>紧凑</option><option>靠下</option></select></label>

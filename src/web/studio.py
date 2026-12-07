@@ -178,6 +178,7 @@ class Studio:
         self.session = secrets.token_urlsafe(12)
         self.editor = None
         self.job = None
+        self.closing = False
         self.logs = deque(maxlen=120)
         if initial:
             try:
@@ -194,8 +195,14 @@ class Studio:
             return Path(self.fields["folder"] or ".").expanduser() / Path(value).expanduser()
 
     def idle(self):
+        if self.closing:
+            raise ValueError("本地工作台正在停止。")
         if self.job and self.job["running"]:
             raise ValueError("请等待当前任务完成。")
+
+    def prepare_shutdown(self):
+        self.idle()
+        self.closing = True
 
     def select(self, folder):
         self.idle()
@@ -388,7 +395,7 @@ class Studio:
                     self.logs.extend(str(path) for path in outputs)
 
 
-def serve(initial="", no_browser=False):
+def serve(initial="", no_browser=False, *, desktop=False):
     studio = Studio(initial or project.load_last())
     static = {route: ((STATIC_DIR / name).read_bytes(), mime) for route, name, mime in (
         ("/", "studio.html", "text/html; charset=utf-8"),
@@ -469,6 +476,8 @@ def serve(initial="", no_browser=False):
                             raise ValueError("工程已切换，请重新确认输出目录。")
                         studio.launch("midi", [], data.get("replace"))
                     elif self.path in ("/studio/config", "/studio/job"):
+                        if "project_id" in data and data["project_id"] != studio.session:
+                            raise ValueError("工程已切换，请重新选择素材。")
                         settings = validate_settings(data.get("settings", studio.settings))
                         studio.update_fields(data.get("fields", {}))
                         studio.settings = settings
@@ -489,7 +498,7 @@ def serve(initial="", no_browser=False):
                             raise ValueError("找不到此工程文件。")
                         open_local_path(path)
                     elif self.path == "/studio/quit":
-                        studio.idle()
+                        studio.prepare_shutdown()
                         self.send_json(200, {})
                         threading.Thread(target=self.server.shutdown, daemon=True).start()
                         return
@@ -504,6 +513,10 @@ def serve(initial="", no_browser=False):
         url = f"http://127.0.0.1:{server.server_port}/"
         if sys.stdout is not None:
             print(url, flush=True)
+        if desktop and sys.platform == "win32":
+            from .desktop import show_window
+            if show_window(server, studio, url):
+                return
         if not no_browser:
             webbrowser.open(url)
         try:

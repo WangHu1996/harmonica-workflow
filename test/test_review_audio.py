@@ -3,17 +3,32 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import io
+import subprocess
 import unittest
+from unittest.mock import patch
 
 import mido
 import numpy as np
 
-from audio.alignment import RATE
+from audio.alignment import RATE, audio_features
+from audio.pitch_only import decode
 from audio.review_audio import _warp
 from exports.midi import DEFAULT_MIDI_PROGRAM, MIDI_LENGTHS, PPQ, midi_bytes, standard_midi
 
 
 class ReviewAudioTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows 控制台行为")
+    def test_preview_audio_uses_ffmpeg_without_console(self):
+        pcm = np.sin(2 * np.pi * 440 * np.arange(RATE) / RATE).astype("<f4").tobytes()
+        with patch("audio.alignment.ffmpeg", return_value="ffmpeg"), \
+                patch("audio.pitch_only.ffmpeg", return_value="ffmpeg"), \
+                patch.object(subprocess, "check_output", return_value=pcm) as run:
+            decode(Path("伴奏.wav"))
+            audio_features(Path("原曲.wav"))
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
     def test_practice_uses_midi_pitches_and_time_relative_to_each_phrase(self):
         from web.review import practice_score
 
@@ -25,10 +40,22 @@ class ReviewAudioTests(unittest.TestCase):
         self.assertEqual(practice_score(data), [
             {"id": 2, "start": .75, "notes": [
                 {"start": 0., "end": .25, "pitch": 68, "key": 4, "label": "#4"},
-                {"start": .5, "end": 1., "pitch": 72, "key": 1, "label": "[1]"},
+                {"start": .5, "end": 1., "pitch": 72, "key": 8, "label": "[1]"},
             ]},
             {"id": 7, "start": 2.75, "notes": [{"start": 0., "end": .5, "pitch": 67, "key": 5, "label": "5"}]},
         ])
+
+    def test_practice_high_do_lane_uses_written_octave_before_transposition(self):
+        from web.review import practice_score
+
+        data = {"duration": 4., "beat_seconds": .5, "rhythm_zero": 0., "notes": [
+            dict(phrase=1, pitch=60, backing_pitch=72, label="1", beat_start=0., beats=1.),
+            dict(phrase=1, pitch=71, backing_pitch=69, label="[b1]", beat_start=1., beats=1.),
+            dict(phrase=1, pitch=48, label="(1)", beat_start=2., beats=1.),
+            dict(phrase=1, pitch=74, label="[2]", beat_start=3., beats=1.),
+        ]}
+        notes = practice_score(data)[0]["notes"]
+        self.assertEqual([(n["key"], n["pitch"]) for n in notes], [(1, 72), (8, 69), (1, 48), (2, 74)])
 
     def test_midi_keeps_backing_zero_and_grid(self):
         # 参考拍在 0.2 秒，第一音是该拍之前的弱起。第二音带有少许时间抖动。

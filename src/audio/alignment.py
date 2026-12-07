@@ -3,7 +3,7 @@ import subprocess
 
 import numpy as np
 
-from core.ffmpeg import ffmpeg
+from core.ffmpeg import NO_WINDOW, ffmpeg
 
 
 # 分析前统一解码为 16 kHz 单声道。相邻色度帧间隔 640 个采样点，即 40 毫秒。
@@ -14,7 +14,7 @@ STEP = HOP / RATE
 
 def audio_features(path):
     raw = subprocess.check_output([ffmpeg(), "-v", "error", "-nostdin", "-i", str(path),
-                                   "-vn", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"])
+                                   "-vn", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"], **NO_WINDOW)
     audio = np.frombuffer(raw, dtype="<f4")
     if len(audio) < HOP * 4 or not np.isfinite(audio).all() or np.max(np.abs(audio)) < 1e-6:
         raise ValueError(f"Empty, silent or unreadable audio: {path}")

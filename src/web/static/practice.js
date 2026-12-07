@@ -4,28 +4,48 @@ const el = id => document.getElementById(id);
 const canvas = el('fallingNotes');
 const keys = [];
 const tones = new Map(), attempts = new Map();
-const keyPitches = [60, 62, 64, 65, 67, 69, 71];
-let score, audio, output, game, backingBuffer, loading = false;
+const keyLetters = 'SDFGHJKL';
+const keyPitches = [60, 62, 64, 65, 67, 69, 71, 72];
+let score, chart, audio, output, backingGain, game, backingBuffer, loading = false;
 
 function status(text) { el('status').textContent = text; }
-function phrase() { return score?.phrases[el('phrase').selectedIndex]; }
-function attempt() { return attempts.get(phrase()?.id); }
+function attempt() { return attempts.get(chart?.key); }
 function clock(run) { return (audio.currentTime-run.start)*run.speed; }
-function duration(notes) { return Math.max(0, ...notes.map(note => note.end)); }
+function duration(notes) { return notes.reduce((end, note) => Math.max(end, note.end), 0); }
 
 function controls() {
-  const locked = loading || !!game, ready = !!phrase();
-  for (const id of ['begin', 'reference', 'speed', 'phrase', 'midiProgram']) el(id).disabled = locked || !ready;
+  const locked = loading || !!game, ready = !!chart;
+  for (const id of ['begin', 'reference', 'speed', 'phrase', 'lastPhrase', 'midiProgram']) el(id).disabled = locked || !ready;
   el('backing').disabled = locked || !ready || !score.has_backing;
+  el('backingVolume').disabled = !ready || !score.has_backing || !el('backing').checked;
   el('replay').disabled = locked || !attempt()?.notes.length;
   el('stop').disabled = !game;
   keys.forEach(button => { button.disabled = game?.mode !== 'practice'; });
 }
 
-function choosePhrase() {
-  const id = phrase()?.id;
-  el('reviewTab').href = id === undefined ? './' : `./#phrase=${id}`;
-  if (id !== undefined) history.replaceState(null, '', `#phrase=${id}`);
+function chooseRange(wantedEnd = el('lastPhrase').value) {
+  const first = el('phrase').selectedIndex;
+  const available = first < 0 ? [] : (score?.phrases.slice(first) ?? []);
+  el('lastPhrase').replaceChildren(...available.map(({id}, i) => new Option(`第 ${first+i+1} 句`, id)));
+  const endIndex = available.findIndex(({id}) => String(id) === wantedEnd);
+  el('lastPhrase').selectedIndex = available.length ? Math.max(0, endIndex) : -1;
+  const range = available.slice(0, el('lastPhrase').selectedIndex+1);
+  if (range.length) {
+    const {id, start} = range[0], last = range[range.length-1].id;
+    // 各句起点都来自伴奏时间轴。以首句为零后保留后续乐句原有的间隔。
+    const notes = range.flatMap(phrase => {
+      const offset = phrase.start-start;
+      return phrase.notes.map(note => ({...note, start:note.start+offset, end:note.end+offset}));
+    });
+    chart = {key:`${id}:${last}`, first:id, last, start, end:duration(notes), notes};
+    const hash = new URLSearchParams({phrase:id});
+    el('reviewTab').href = './#'+hash;
+    if (last !== id) hash.set('end', last);
+    history.replaceState(null, '', '#'+hash);
+  } else {
+    chart = null;
+    el('reviewTab').href = './';
+  }
   renderResult();
   draw();
   controls();
@@ -38,14 +58,20 @@ async function loadScore() {
     score = null;
     attempts.clear();
     el('phrase').replaceChildren();
-    choosePhrase();
+    chooseRange();
     throw Error(fresh.error);
   }
   if (score?.revision !== fresh.revision) {
     attempts.clear();
-    const wanted = new URLSearchParams(location.hash.slice(1)).get('phrase');
+    const selection = new URLSearchParams(location.hash.slice(1));
+    const wanted = selection.get('phrase');
     const program = el('midiProgram').value;
+    if (!score) {
+      el('backing').checked = fresh.has_backing;
+      el('backingVolume').value = fresh.backing_level;
+    }
     score = fresh;
+    updateBackingVolume();
     el('songTitle').textContent = score.title;
     el('midiProgram').replaceChildren(...score.midi_tones.map(tone => new Option(tone.label, tone.program)));
     if (score.midi_tones.some(tone => String(tone.program) === program)) el('midiProgram').value = program;
@@ -54,9 +80,9 @@ async function loadScore() {
     el('phrase').replaceChildren(...score.phrases.map(({id,notes}, index) =>
       new Option(`第 ${index+1} 句 · ${notes.length} 音`, String(id))));
     if (score.phrases.some(item => String(item.id) === wanted)) el('phrase').value = wanted;
-    choosePhrase();
+    chooseRange(selection.get('end'));
   }
-  if (!phrase()) throw Error('这个工程没有可练习的简谱音符。');
+  if (!chart) throw Error('这个工程没有可练习的简谱音符。');
 }
 
 async function bank(program) {
@@ -83,15 +109,20 @@ async function loadBacking() {
 function startBacking(run, buffer) {
   // 伴奏使用校准工程中的绝对时间。乐句音符则以首音为零，两者共享同一个播放时钟。
   const offset = Math.max(0, run.chart.start + Math.min(0, run.notes[0].start));
-  const end = Math.min(buffer.duration, run.chart.start + duration(run.notes));
+  const end = Math.min(buffer.duration, run.chart.start + run.end);
   if (end <= offset) return;
-  const track = audio.createBufferSource(), gain = audio.createGain();
+  const track = audio.createBufferSource();
   track.buffer = buffer;
   track.playbackRate.value = run.speed;
-  gain.gain.value = score.backing_level / 100;
-  track.connect(gain).connect(output);
+  track.connect(backingGain);
   track.start(run.start + (offset-run.chart.start)/run.speed, offset, end-offset);
   run.nodes.push(track);
+}
+
+function updateBackingVolume() {
+  const level = Number(el('backingVolume').value);
+  el('backingLevel').value = level+'%';
+  if (backingGain) backingGain.gain.setTargetAtTime(level/100, audio.currentTime, .015);
 }
 
 function clickAt(time, strong) {
@@ -106,7 +137,7 @@ function clickAt(time, strong) {
 }
 
 async function start(mode) {
-  if (game || loading || !phrase()) return;
+  if (game || loading || !chart) return;
   loading = true;
   controls();
   status('正在准备音色…');
@@ -115,9 +146,12 @@ async function start(mode) {
       audio = new AudioContext();
       output = audio.createDynamicsCompressor();
       output.connect(audio.destination);
+      backingGain = audio.createGain();
+      backingGain.connect(output);
+      updateBackingVolume();
     }
     await Promise.all([audio.resume(), loadScore()]);
-    const chart = phrase(), last = attempt();
+    const last = attempt();
     if (mode === 'replay' && !last?.notes.length) {
       status('请先完成一次练习。');
       return;
@@ -129,8 +163,9 @@ async function start(mode) {
     const notes = mode === 'replay' ? last.notes : chart.notes;
     const speed = mode === 'replay' ? last.speed : Number(el('speed').value);
     const lead = mode === 'practice' ? 3*score.beat : Math.max(0, -notes[0].start);
-    game = {mode, chart, notes, speed, start:audio.currentTime+.08+lead/speed, sample, tone,
-            deadline:duration(notes)+(mode === 'practice' ? .45 : .06)*speed,
+    const end = Math.max(chart.end, duration(notes));
+    game = {mode, chart, notes, speed, start:audio.currentTime+.08+lead/speed, sample, tone, end,
+            deadline:end+(mode === 'practice' ? .45 : .06)*speed,
             nodes:[], held:new Map(), hits:new Set(), recorded:[], frame:null};
     if (backing) startBacking(game, backing);
     if (mode === 'practice') {
@@ -192,7 +227,7 @@ function stop(completed = false) {
   run.nodes.forEach(node => node.stop());
   game = null;
   if (completed && run.mode === 'practice') {
-    attempts.set(run.chart.id, {notes:run.recorded, speed:run.speed, hits:run.hits.size});
+    attempts.set(run.chart.key, {notes:run.recorded, speed:run.speed, hits:run.hits.size});
     renderResult();
   }
   status(completed && run.mode === 'practice' ? '练习完成。' : completed ? '播放完成。' : '已停止。');
@@ -229,9 +264,9 @@ function surface(element) {
 
 function draw() {
   const {paint, width, height} = surface(canvas);
-  const lane = width/7, line = height-31;
+  const lane = width/keyLetters.length, line = height-31;
   const time = game ? clock(game) : -1.25, scale = (line-12)/(2.1*(game?.speed || 1));
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < keyLetters.length; i++) {
     paint.fillStyle = game?.held.has(i+1) ? '#2c5659' : i%2 ? '#203a44' : '#1b323b';
     paint.fillRect(i*lane,0,lane,height);
     paint.fillStyle = '#455f68';
@@ -239,7 +274,7 @@ function draw() {
   }
   paint.save();
   paint.beginPath(); paint.rect(0,0,width,line+7); paint.clip();
-  for (const [i,note] of (game?.notes ?? phrase()?.notes ?? []).entries()) {
+  for (const [i,note] of (game?.notes ?? chart?.notes ?? []).entries()) {
     const bottom = line-(note.start-time)*scale, top = line-(note.end-time)*scale;
     if (bottom < 0 || top > line+7) continue;
     const x = (note.key-1)*lane+6;
@@ -255,11 +290,11 @@ function draw() {
 }
 
 function drawComparison() {
-  const last = attempt(), target = phrase();
+  const last = attempt(), target = chart;
   if (!last || !target) return;
   const {paint, width} = surface(el('comparison'));
   const left = 82, start = Math.min(0, last.notes[0]?.start ?? 0);
-  const end = Math.max(duration(last.notes), duration(target.notes), .1);
+  const end = Math.max(duration(last.notes), target.end, .1);
   const x = t => left + (t-start)*(width-left-8)/(end-start);
   for (const [label, notes, top, color] of [['基准',target.notes,15,'#244f63'], ['我的演奏',last.notes,52,'#35786d']]) {
     paint.font = '13px sans-serif'; paint.fillStyle = '#24434f';
@@ -278,7 +313,7 @@ function renderResult() {
   const last = attempt();
   el('results').hidden = !last;
   if (!last) return;
-  const target = phrase().notes, suggestions = [];
+  const target = chart.notes, suggestions = [];
   const extra = last.notes.length-last.hits, missed = target.length-last.hits;
   el('summary').textContent = `命中 ${last.hits} / ${target.length} · 漏按 ${missed} · 多按 ${extra}`;
   const issues = [];
@@ -300,9 +335,11 @@ function renderResult() {
   drawComparison();
 }
 
-for (let key = 1; key <= 7; key++) {
+for (let key = 1; key <= keyLetters.length; key++) {
   const button = document.createElement('button');
-  button.textContent = key;
+  const letter = keyLetters[key-1], degree = key === 8 ? '1̇' : String(key);
+  button.textContent = `${letter} · ${degree}`;
+  button.setAttribute('aria-label', `${letter} 键，${key === 8 ? '高音 1' : degree}`);
   button.disabled = true;
   button.setAttribute('aria-pressed', 'false');
   button.onpointerdown = event => {
@@ -315,7 +352,9 @@ for (let key = 1; key <= 7; key++) {
   keys.push(button);
 }
 
-function keyboardKey(event) { return Number(event.code.match(/^(?:Digit|Numpad)([1-7])$/)?.[1]); }
+function keyboardKey(event) {
+  return event.code.startsWith('Key') && event.code.length === 4 ? keyLetters.indexOf(event.code[3])+1 : 0;
+}
 document.addEventListener('keydown', event => {
   if (game?.mode !== 'practice' || event.ctrlKey || event.metaKey || event.altKey) return;
   const key = keyboardKey(event);
@@ -323,10 +362,13 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('keyup', event => { const key = keyboardKey(event); if (key) release(key); });
 window.addEventListener('blur', () => { for (const key of game?.held.keys() ?? []) release(key); });
-el('phrase').onchange = choosePhrase;
+el('phrase').onchange = () => chooseRange(chart?.first === chart?.last ? '' : el('lastPhrase').value);
+el('lastPhrase').onchange = () => chooseRange();
+el('backing').onchange = controls;
+el('backingVolume').oninput = updateBackingVolume;
 el('begin').onclick = () => start('practice');
 el('reference').onclick = () => start('reference');
 el('replay').onclick = () => start('replay');
 el('stop').onclick = () => stop();
 new ResizeObserver(() => { draw(); drawComparison(); }).observe(canvas);
-loadScore().then(() => status('选好乐句和速度，开始练习。')).catch(error => status(error.message));
+loadScore().then(() => status('选好起始乐句、结束乐句和速度，开始练习。')).catch(error => status(error.message));

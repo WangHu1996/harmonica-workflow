@@ -2,7 +2,6 @@
 import hashlib
 import json
 import math
-import re
 import secrets
 import subprocess
 import threading
@@ -13,6 +12,7 @@ from pathlib import Path
 from audio.review_audio import audio_for_review, playback_grid, wav_bytes
 from core.project import calibration_state, compact_note, compact_project, notes_by_phrase, read_project
 from core.workflow import project_lock, save_midi_project, write_json, write_project
+from exports.jianpu import label as score_label
 from exports.midi import MIDI_TONES, midi_bytes, standard_midi
 from exports.subtitles import make_ass
 
@@ -155,10 +155,12 @@ def practice_score(data):
     events = standard_midi(data, 60 / beat, data.get("beat_phase", 0.))["events"]
     phrases = {}
     for note, event in zip(data["notes"], events):
-        key = re.search(r"[1-7]", note["label"])
-        if key and event["end"] > event["start"]:
+        degree, _, octave = score_label(note)
+        if degree != "0" and event["end"] > event["start"]:
+            # L 对应高音 1。用谱面八度分轨，实际试听仍用伴奏调性的 MIDI 音高。
+            key = 8 if degree == "1" and octave > 0 else int(degree)
             phrases.setdefault(note["phrase"], []).append(dict(
-                start=event["start"], end=event["end"], pitch=event["pitch"], key=int(key[0]), label=note["label"]))
+                start=event["start"], end=event["end"], pitch=event["pitch"], key=key, label=note["label"]))
     result = []
     for phrase, notes in phrases.items():
         start = notes[0]["start"]

@@ -20,9 +20,11 @@ let listing;
 let browseVersion = 0;
 let previousBacking = '';
 let fileListKey;
+let displayedBackground = '';
 
 el('projectView').hidden = onExport;
 el('exportView').hidden = !onExport;
+if (onExport) el('exportBackground').append(el('backgroundLabel'), el('backgroundPath'));
 el(onExport ? 'exportTab' : 'projectTab').setAttribute('aria-current', 'page');
 document.title = `口琴动态谱 · ${onExport ? '导出' : '工程'}`;
 
@@ -45,6 +47,7 @@ function showError(message) {
 
 function applyForm() {
   for (const [key, value] of Object.entries(state.fields)) el(key).value = value;
+  displayedBackground = state.fields.background;
   el('score_font').replaceChildren(...Object.entries(state.score_fonts).map(([id, label]) => new Option(label, id)));
   for (const [key, value] of Object.entries(state.settings)) {
     if (key === 'badge') el(key).checked = value;
@@ -114,6 +117,12 @@ function render() {
   const busy = closed || acting || Boolean(job?.running);
   const changedOut = el('out').value.trim() !== state.fields.out;
   el('projectFields').disabled = busy;
+  el('exportBackground').disabled = busy || !folder_exists;
+  const background = el('background');
+  // 同步同一工程的另一页已保存的路径，同时保留当前输入框里尚未提交的编辑。
+  if (background.value === displayedBackground || background.value.trim() === state.fields.background) {
+    background.value = displayedBackground = state.fields.background;
+  }
   el('openProject').disabled = !el('folder').value.trim();
   el('applyOut').disabled = !changedOut;
   el('backing').disabled = el('singleTrack').checked;
@@ -192,19 +201,32 @@ async function openProject(folder, reveal = false) {
   applyForm();
 }
 
+function applySavedPaths() {
+  el('out').value = state.fields.out;
+  el('background').value = displayedBackground = state.fields.background;
+}
+
 async function saveConfig() {
   const values = config();
   if (JSON.stringify(values.fields) !== JSON.stringify(state.fields) ||
       JSON.stringify(values.settings) !== JSON.stringify(state.settings)) {
     state = await request('config', values);
-    el('out').value = state.fields.out;
+    applySavedPaths();
   }
+}
+
+async function saveBackground() {
+  const background = el('background').value.trim();
+  if (background !== state.fields.background) {
+    state = await request('config', {project_id: state.project_id, fields: {background}});
+  }
+  el('background').value = displayedBackground = state.fields.background;
 }
 
 async function generateMidi() {
   // 先应用输入并读取目标目录的实际状态，手动改过输出目录时也能正确提示。
   state = await request('config', config());
-  el('out').value = state.fields.out;
+  applySavedPaths();
   if (state.calibrated) throw new Error('整曲 MIDI 已校准，不能重新生成。可使用新的输出目录。');
   const replace = state.midi || state.ready;
   if (replace && !confirm('输出目录已有 MIDI 或时间表。继续生成会先备份旧工程文件，确认继续？')) return;
@@ -232,7 +254,7 @@ function startJob(kind) {
   }
   perform(async () => {
     state = await request('job', {...values, kind, selected});
-    el('out').value = state.fields.out;
+    applySavedPaths();
   });
 }
 
@@ -269,6 +291,7 @@ async function applyChoice(kind, path) {
   if (kind === 'folder') return openProject(path);
   el(kind).value = path;
   if (kind === 'out') await saveConfig();
+  if (kind === 'background') await saveBackground();
   if (kind === 'original' && el('singleTrack').checked) el('backing').value = path;
 }
 
@@ -310,6 +333,7 @@ el('openProject').onclick = () => perform(() => openProject(el('folder').value, 
 el('applyOut').onclick = () => perform(saveConfig);
 el('folder').onkeydown = event => { if (event.key === 'Enter') el('openProject').click(); };
 el('out').onkeydown = event => { if (event.key === 'Enter') el('applyOut').click(); };
+el('background').onkeydown = event => { if (event.key === 'Enter') perform(saveBackground); };
 el('singleTrack').onchange = () => {
   if (el('singleTrack').checked) {
     previousBacking = el('backing').value;
