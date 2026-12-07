@@ -13,7 +13,7 @@ class RhythmPriorTests(unittest.TestCase):
         self.profile = fit_profile([{"notes": [dict(beat_start=i / 2, beats=.5) for i in range(40)]}])
 
     def make_notes(self, starts, length=.2):
-        return [dict(start=t, end=t + length, source_line=1) for t in starts]
+        return [dict(start=t, end=t + length, phrase=1) for t in starts]
 
     def test_regular_phrase_keeps_rest_and_stays_inside_track(self):
         notes = self.make_notes([.035, .27, .52, .78, 1.02, 1.28, 1.52, 2.25])

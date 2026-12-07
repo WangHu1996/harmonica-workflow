@@ -73,50 +73,21 @@ def row_schedule(groups, total, lead, fade):
         yield preview, finish, min(fade, (start - preview) * 10), tail * 10
 
 
-def rhythmic_row(group, beat, size, cx, max_width=None):
-    """Reserve symbol space first, then distribute space by sounding time and rests."""
-    available = 2 * min(cx - 80 - size, 1920 - cx - 80)
-    if max_width is not None:
-        available = min(available, max_width)
-    # 无谱转写按起音间隔分配横向空间。先为符号预留最小宽度，再分配长音和休止所需空间。
-    floor = [1.04] * (len(group)-1) + [.72]
-    extra = []
-    for i, (start, end, *_) in enumerate(group):
-        until = group[i+1][0] if i+1 < len(group) else end
-        beats = (until - start) / beat
-        extra.append(max(0., .58 + 1.42 * beats - floor[i]))
-    # 短句保留设定字号。长句先压缩可分配的空白，拟合宽度时也允许缩小字号。
-    lead_in = .63
-    fitted = min(size, math.floor(available / (lead_in + sum(floor) + .60*sum(extra))))
-    if fitted < 18:
-        raise ValueError("This lyric line cannot fit at a legible size. Adjust its timing or the horizontal centre.")
-    slack = max(0., available/fitted - lead_in - sum(floor))
-    scale = min(1., slack / sum(extra)) if any(extra) else 1.
-    advances = [fitted * (minimum + scale * space) for minimum, space in zip(floor, extra)]
-    width = lead_in*fitted + sum(advances)
-    cursor = cx - width/2 + lead_in*fitted
-    centers = []
-    for advance in advances:
-        centers.append(round(cursor))
-        cursor += advance
-    return fitted, centers, round(cursor)
-
-
 def row_symbols(group, notes, beat_cs):
     """一行里的所有符号：音符，以及够长的休止（用 0 表示）。"""
     symbols = []
     for j, (a, b, *_) in enumerate(group):
         n = notes[j]
         symbols.append(dict(a=a, b=b, note=n, beats=n.get("beats", 1.),
-                            spaces=n.get("space_before", 0), rest=False))
+                            rest=False))
         if j+1 < len(group):
             gap = (group[j+1][0]-b)/beat_cs
             if gap >= .70:
-                symbols.append(dict(a=b, b=group[j+1][0], note=None, beats=gap, spaces=0, rest=True))
+                symbols.append(dict(a=b, b=group[j+1][0], note=None, beats=gap, rest=True))
     return symbols
 
 
-def symbol_row(symbols, size, cx, available, note_advance=.94):
+def symbol_row(symbols, size, cx, available):
     """按时值排版：半拍挤在一起，长音按拍数拉开，附点再多占一点。"""
     def advance(sym):
         beats = min(max(float(sym["beats"]), .125), 4.0)
@@ -132,7 +103,7 @@ def symbol_row(symbols, size, cx, available, note_advance=.94):
     em_width = first_left + positions[-1] + widths[-1] + .31
     fitted = min(size, math.floor(available / em_width))
     if fitted < 18:
-        raise ValueError("The printed row is too wide. Reduce the margins or set an explicit --max-notes.")
+        raise ValueError("The printed row is too wide. Reduce the margins or split the phrase.")
     width = fitted * em_width
     first = cx - width / 2 + first_left * fitted
     centers = [round(first + p * fitted) for p in positions]
@@ -181,7 +152,6 @@ def compact_ass(groups, schedule, data, settings):
     if not 18 <= size <= 120 or beat <= 0:
         raise ValueError("Use a font size between 18 and 120 and a positive beat duration.")
     notes = data["notes"]
-    printed = data["notation"] == "compact"
     placement = settings.get("placement", "center")
     if placement not in ("center", "karaoke"):
         raise ValueError("Use center or karaoke for the row placement.")
@@ -196,24 +166,13 @@ def compact_ass(groups, schedule, data, settings):
     offset = 0
     requested_size = size
     for i,(group,(preview,finish,fade_in,fade_out)) in enumerate(zip(groups,schedule)):
-        symbols = None
-        if printed:
-            symbols = row_symbols(group, notes[offset:offset+len(group)], beat)
-            size, centers, line_end = symbol_row(symbols, requested_size, cx, 2*half_width,
-                                                 settings.get("note_advance", .94))
-        else:
-            size, centers, line_end = rhythmic_row(group, beat, requested_size, cx, 2*half_width)
+        symbols = row_symbols(group, notes[offset:offset+len(group)], beat)
+        size, centers, line_end = symbol_row(symbols, requested_size, cx, 2*half_width)
         if placement == "karaoke":
             shift = max(0, cx + half_width - line_end)
             shift = -shift if i % 2 == 0 else shift
             centers = [x+shift for x in centers]
-            line_end += shift
         row_y = y + (i%2)*row_gap
-        if not printed:
-            end_mark = (rf"\an7\pos({line_end},{row_y-round(size*.18)})\p1\bord1\shad0"
-                        rf"\1c&HEAE5DF&\alpha&H65&\fad({fade_in},{fade_out})")
-            height = round(size*.36)
-            events.append(event(1,preview,finish,end_mark,f"m 0 0 l 3 0 3 {height} 0 {height}"))
         previous_end = groups[i-1][-1][1] if i else 0
         entrance = group[0][0]
         # 首句或前面留白达到 2.8 拍时显示入口提示。预览时间不足三拍时，只画来得及显示的点。
@@ -229,110 +188,72 @@ def compact_ass(groups, schedule, data, settings):
                 tags = (rf"\an7\pos({x},{row_y-radius})\p1\bord1.6\shad0\1c&HFFFAF6&"
                         rf"\fad(0,{min(60, (end-start)*10)})")
                 events.append(event(3, start, end, tags, circle_path(radius)))
-        if printed:
-            # 原谱模式：数字按拍排布，长音写延音线、短音画减时线、附点写在数字右侧；够长的空当写成 0。
-            for sym, x in zip(symbols, centers):
-                a, b = sym["a"], sym["b"]
-                if sym["rest"]:
-                    rest = rf"\an5\pos({x},{row_y})\fs{size}\bord2\shad0\1c&H8FA3AD&"
-                    events.append(event(2,preview,finish,rest+rf"\fad({fade_in},{fade_out})","0"))
-                    for kind,geometry,text in mark_glyphs(x,row_y,size,sym["beats"],color="&H8FA3AD&"):
-                        events.append(event(2,preview,finish,
-                                            geometry+rf"\fad({fade_in},{fade_out})",text))
-                    continue
-                n = sym["note"]
-                raw = str(n["label"]).strip("()（）[]【】")
-                digit = next((c for c in raw if c in "1234567"), None)
-                if digit is None:
-                    raise ValueError(f"Expected a numbered pitch, found {raw!r}.")
-                accidental = "♯" if any(c in raw for c in "#♯") else "♭" if any(c in raw for c in "b♭") else ""
-                pitch = int(n.get("backing_pitch", n["pitch"]))
-                if "\u0307" in raw or "\u0323" in raw:
-                    octave = raw.count("\u0307")-raw.count("\u0323")
-                else:
-                    octave = (int(n["pitch"] if n.get("source_line") else pitch) - 60
-                              - (0,2,4,5,7,9,11)[int(digit)-1] - (accidental=="♯") + (accidental=="♭")) // 12
-                text_glyphs = [(rf"\an5\pos({x},{row_y})\fs{size}", digit)]
-                if accidental:
-                    text_glyphs.append((rf"\an5\pos({x-round(size*.40)},{row_y-round(size*.13)})\fs{round(size*accidental_scale)}", accidental))
-                radius = max(5,round(size*.135))
-                # 低八度点要落在减时线下面：有减时线时把点整体下移，让线在数字和点之间。
-                lines, dots, dashes = value_marks(sym["beats"])
-                low_dy = .66 + .06*max(0, lines-1)
-                dot_glyphs = []
-                for dot in range(abs(octave)):
-                    dy = (round(size*low_dy) + dot*(2*radius+4)) if octave < 0 else -(round(size*.61) + dot*(2*radius+4))
-                    dot_glyphs.append((rf"\an7\pos({x-radius},{row_y+dy-radius})\p1", circle_path(radius), x, row_y+dy))
-                x0 = x-round(size*(.58 if accidental else .29))
-                # 裁剪框要盖住延音线和附点，扫色才能把后面的记号也染上。
-                x1 = x+round(size*(.31 + .48*dashes + .34*dots))
-                span = max(1, x1-x0)
-
-                def moment(cx):
-                    return a + round(min(max((cx-x0)/span,0.),1.)*(b-a))
-
-                extent = max(row_gap//2, abs(octave)*(2*radius+4)+size)
-                y0,y1 = row_y-extent,row_y+extent
-                sweep = rf"\clip({x0},{y0},{x0},{y1})\t(0,{(b-a)*10},\clip({x0},{y0},{x1},{y1}))"
-                for geometry,text in text_glyphs:
-                    base = geometry + rf"\bord2.5\shad0\1c&HFFFAF6&\fad({fade_in},{fade_out})"
-                    events.append(event(2,preview,finish,base,text))
-                    color = geometry + rf"\bord0\shad0\1c&H70DCFF&\fad(0,{fade_out})" + sweep
-                    events.append(event(3,a,finish,color,text))
-                # 圆点（八度点、附点）不跟着裁剪框切一半，扫到它时整颗变金。
-                for geometry,text,dot_x,dot_y in dot_glyphs:
-                    events.append(event(2,preview,finish,
-                                        geometry+rf"\bord2.5\shad0\1c&HFFFAF6&\fad({fade_in},{fade_out})",text))
-                    events.append(event(3,moment(dot_x),finish,
-                                        geometry+rf"\bord0\shad0\1c&H70DCFF&\fad(0,{fade_out})",text))
-                # 减时线和延音线随数字横扫；附点整颗变色。
-                for kind,geometry,text in mark_glyphs(x,row_y,size,sym["beats"]):
+        # 原谱模式：数字按拍排布，长音写延音线、短音画减时线、附点写在数字右侧；够长的空当写成 0。
+        for sym, x in zip(symbols, centers):
+            a, b = sym["a"], sym["b"]
+            if sym["rest"]:
+                rest = rf"\an5\pos({x},{row_y})\fs{size}\bord2\shad0\1c&H8FA3AD&"
+                events.append(event(2,preview,finish,rest+rf"\fad({fade_in},{fade_out})","0"))
+                for kind,geometry,text in mark_glyphs(x,row_y,size,sym["beats"],color="&H8FA3AD&"):
                     events.append(event(2,preview,finish,
                                         geometry+rf"\fad({fade_in},{fade_out})",text))
-                dot_x = x+round(size*.34)+max(2,round(size*.06))
-                for kind,geometry,text in mark_glyphs(x,row_y,size,sym["beats"],color="&H70DCFF&"):
-                    if kind == "dot":
-                        events.append(event(3,moment(dot_x),finish,
-                                            geometry+rf"\fad(0,{fade_out})",text))
-                    else:
-                        events.append(event(3,a,finish,
-                                            geometry+rf"\fad(0,{fade_out})"+sweep,text))
-            offset += len(group)
-            continue
-        for j,(a,b,*_) in enumerate(group):
-            n = notes[offset+j]
-            # 拆开数字、升降号与八度点独立定位。有谱模式按谱面 pitch 算八度，避免参考录音的移八度改变谱面。
+                continue
+            n = sym["note"]
             raw = str(n["label"]).strip("()（）[]【】")
             digit = next((c for c in raw if c in "1234567"), None)
             if digit is None:
                 raise ValueError(f"Expected a numbered pitch, found {raw!r}.")
             accidental = "♯" if any(c in raw for c in "#♯") else "♭" if any(c in raw for c in "b♭") else ""
-            pitch = int(n.get("backing_pitch", n["pitch"]))
             if "\u0307" in raw or "\u0323" in raw:
                 octave = raw.count("\u0307")-raw.count("\u0323")
             else:
-                octave = (int(n["pitch"] if n.get("source_line") else pitch) - 60
+                octave = (int(n["pitch"]) - 60
                           - (0,2,4,5,7,9,11)[int(digit)-1] - (accidental=="♯") + (accidental=="♭")) // 12
-            x = centers[j]
-            glyphs = [(rf"\an5\pos({x},{row_y})\fs{size}", digit)]
+            text_glyphs = [(rf"\an5\pos({x},{row_y})\fs{size}", digit)]
             if accidental:
-                glyphs.append((rf"\an5\pos({x-round(size*.40)},{row_y-round(size*.13)})\fs{round(size*accidental_scale)}", accidental))
+                text_glyphs.append((rf"\an5\pos({x-round(size*.40)},{row_y-round(size*.13)})\fs{round(size*accidental_scale)}", accidental))
             radius = max(5,round(size*.135))
+            # 低八度点要落在减时线下面：有减时线时把点整体下移，让线在数字和点之间。
+            lines, dots, dashes = value_marks(sym["beats"])
+            low_dy = .66 + .06*max(0, lines-1)
+            dot_glyphs = []
             for dot in range(abs(octave)):
-                dy = (round(size*.61) + dot*(2*radius+4)) * (-1 if octave>0 else 1)
-                glyphs.append((rf"\an7\pos({x-radius},{row_y+dy-radius})\p1", circle_path(radius)))
+                dy = (round(size*low_dy) + dot*(2*radius+4)) if octave < 0 else -(round(size*.61) + dot*(2*radius+4))
+                dot_glyphs.append((rf"\an7\pos({x-radius},{row_y+dy-radius})\p1", circle_path(radius), x, row_y+dy))
             x0 = x-round(size*(.58 if accidental else .29))
-            x1 = x+round(size*.31)
+            # 裁剪框要盖住延音线和附点，扫色才能把后面的记号也染上。
+            x1 = x+round(size*(.31 + .48*dashes + .34*dots))
+            span = max(1, x1-x0)
+
+            def moment(cx):
+                return a + round(min(max((cx-x0)/span,0.),1.)*(b-a))
+
             extent = max(row_gap//2, abs(octave)*(2*radius+4)+size)
             y0,y1 = row_y-extent,row_y+extent
-            # 整行白色字形提前出现。从每音起点叠上金色副本，裁剪框在发声时长内横向展开；
-            # 金色事件持续到整行退场，收音后不会跳回白色。数字、升降号和八度点使用同一个裁剪框。
             sweep = rf"\clip({x0},{y0},{x0},{y1})\t(0,{(b-a)*10},\clip({x0},{y0},{x1},{y1}))"
-            for geometry,text in glyphs:
+            for geometry,text in text_glyphs:
                 base = geometry + rf"\bord2.5\shad0\1c&HFFFAF6&\fad({fade_in},{fade_out})"
                 events.append(event(2,preview,finish,base,text))
                 color = geometry + rf"\bord0\shad0\1c&H70DCFF&\fad(0,{fade_out})" + sweep
                 events.append(event(3,a,finish,color,text))
+            # 圆点（八度点、附点）不跟着裁剪框切一半，扫到它时整颗变金。
+            for geometry,text,dot_x,dot_y in dot_glyphs:
+                events.append(event(2,preview,finish,
+                                    geometry+rf"\bord2.5\shad0\1c&HFFFAF6&\fad({fade_in},{fade_out})",text))
+                events.append(event(3,moment(dot_x),finish,
+                                    geometry+rf"\bord0\shad0\1c&H70DCFF&\fad(0,{fade_out})",text))
+            # 减时线和延音线随数字横扫；附点整颗变色。
+            for kind,geometry,text in mark_glyphs(x,row_y,size,sym["beats"]):
+                events.append(event(2,preview,finish,
+                                    geometry+rf"\fad({fade_in},{fade_out})",text))
+            dot_x = x+round(size*.34)+max(2,round(size*.06))
+            for kind,geometry,text in mark_glyphs(x,row_y,size,sym["beats"],color="&H70DCFF&"):
+                if kind == "dot":
+                    events.append(event(3,moment(dot_x),finish,
+                                        geometry+rf"\fad(0,{fade_out})",text))
+                else:
+                    events.append(event(3,a,finish,
+                                        geometry+rf"\fad(0,{fade_out})"+sweep,text))
         offset += len(group)
     return HEADER + "\n".join(events) + "\n"
 
@@ -545,9 +466,8 @@ def badge_event(data, end_seconds):
     layout = data.get("layout") or {}
     if not layout.get("badge"):
         return ""
-    bpm = float(data.get("bpm") or 0)
-    if not bpm and data.get("beat_seconds"):
-        bpm = 60 / float(data["beat_seconds"])
+    beat = data.get("beat_seconds")
+    bpm = 60 / float(beat) if beat else 0
     names = ("C", "#C", "D", "#D", "E", "F", "#F", "G", "#G", "A", "#A", "B")
     key = names[int(data.get("source_shift") or 0) % 12]
     parts = [str(data.get("title") or ""), f"♩={bpm:.0f}" if bpm else "", f"1={key}"]

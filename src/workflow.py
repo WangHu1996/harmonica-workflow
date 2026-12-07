@@ -1,5 +1,7 @@
 """One-folder workflow for printed harmonica scores."""
+import csv
 import hashlib
+import io
 import json
 import math
 import os
@@ -9,11 +11,12 @@ import tempfile
 import time
 
 from pitch_only import align_recordings
+from project import calibration_state, compact_project
 from subtitles import badge_event, make_ass, video
 
 
-# 新建自动工程的排版预设，坐标基于 1920×1080。row_gap 是两行中心距，note_advance 是字号的倍数。
-LAYOUT = dict(placement="center", font_size=60, y=873, row_gap=103, accidental_scale=.65, note_advance=.88)
+# 新建自动工程的排版预设，坐标基于 1920×1080。row_gap 是两行中心距。
+LAYOUT = dict(placement="center", font_size=60, y=873, row_gap=103, accidental_scale=.65)
 # 排版样式模板：只覆盖字号/位置/行距，其余逻辑不变。
 STYLES = {
     "默认": {},
@@ -143,18 +146,13 @@ def _assets(args):
     return score, original, backing or original, picture
 
 
-def write_json(path, value):
-    # 在目标目录写完 JSON，再用 replace 一次替换。临时文件写入失败时保留原时间表。
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
-            stream.write("\n")
-        except BaseException:
-            stream.close()
-            temporary.unlink(missing_ok=True)
-            raise
+@contextmanager
+def atomic_output(path, mode, **options):
+    stream = tempfile.NamedTemporaryFile(mode, dir=path.parent, delete=False, **options)
+    temporary = Path(stream.name)
     try:
+        with stream:
+            yield stream
         # Windows 上目标文件正被校时页或杀毒软件读取时，改名会短暂报“拒绝访问”，重试几次再放弃。
         for attempt in range(6):
             try:
@@ -166,6 +164,65 @@ def write_json(path, value):
                 time.sleep(.2)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def write_json(path, value):
+    with atomic_output(path, "w", encoding="utf-8") as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
+        stream.write("\n")
+
+
+def write_binary(path, payload):
+    with atomic_output(path, "wb") as stream:
+        stream.write(payload)
+
+
+def notes_csv_bytes(data):
+    confirmed, _, calibrated = calibration_state(data)
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(("乐句", "简谱", "谱面音高", "MIDI 音高", "起音（秒）", "收音（秒）",
+                     "起音拍位", "时值（拍）", "乐句校准", "整曲校准"))
+    overall = "已校准" if calibrated else "未校准"
+    for note in data["notes"]:
+        phrase = note.get("phrase", 1)
+        writer.writerow((phrase, note.get("label"), note["pitch"], note.get("backing_pitch", note["pitch"]),
+                         note["start"], note["end"], note.get("beat_start"), note.get("beats"),
+                         "已确认" if phrase in confirmed else "待确认", overall))
+    return stream.getvalue().encode("utf-8-sig")
+
+
+def export_notes_csv(doc):
+    """把磁盘上最新保存的工程导出成同目录的 CSV。"""
+    target = doc.with_suffix(".csv")
+    with project_lock(doc.parent):
+        data = json.loads(doc.read_text(encoding="utf-8-sig"))
+        write_binary(target, notes_csv_bytes(data))
+    return target
+
+
+def save_calibrated_project(doc, data):
+    """调用方持有工程锁。MIDI 导出成功后才保存整曲校准。"""
+    from review_audio import project_midi_bytes
+
+    payload = project_midi_bytes(data)
+    target = doc.with_name("melody.mid")
+    try:
+        previous = target.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    if previous == payload:
+        write_json(doc, data)
+        return
+    write_binary(target, payload)
+    try:
+        write_json(doc, data)
+    except (OSError, ValueError, TypeError):
+        if previous is None:
+            target.unlink(missing_ok=True)
+        else:
+            write_binary(target, previous)
+        raise
 
 
 # 分块计算文件内容的 SHA-256；只改文件名或移动目录不会改变内容指纹。
@@ -224,15 +281,19 @@ def _generate(args, inputs, out):
                      bpm=args.bpm, source_shift=args.source_shift)
     doc = out / "notes.json"
     saved = doc.exists()
+    migrated = False
     if saved:
-        data = json.loads(doc.read_text(encoding="utf-8-sig"))
-        if args.reanalyze and ("auto_inputs" not in data or data.get("manually_reviewed")):
+        stored = json.loads(doc.read_text(encoding="utf-8-sig"))
+        data = compact_project(stored)
+        migrated = data != stored
+        protected = data.get("timing_edited") or data["calibrated_phrases"]
+        if args.reanalyze and ("auto_inputs" not in data or protected):
             raise ValueError("Keep the edited timing: choose a new --out for fresh analysis.")
         if not args.reanalyze and data.get("auto_inputs") != signature:
             # 只多了参考谱、又没有人工校时记录时，直接按新拍轴重算，不要求另建目录。
             old = data.get("auto_inputs") or {}
             same_inputs = all(old.get(key) == signature.get(key) for key in ("files", "bpm", "source_shift"))
-            if same_inputs and old.get("files") and not data.get("manually_reviewed"):
+            if same_inputs and old.get("files") and not protected:
                 print("Inputs changed: recomputing timing.", flush=True)
                 args.reanalyze = True
             else:
@@ -243,13 +304,13 @@ def _generate(args, inputs, out):
         print("Using saved timing and manual edits.", flush=True)
     else:
         args.score, args.original, args.backing = score, original, backing
-        args.do, args.score_on_original, args.max_notes = "C4", False, None
+        args.do, args.score_on_original = "C4", False
         args.same_timeline, args.backing_shift = original == backing, "auto"
         args.source_shift = "auto" if args.source_shift is None else str(args.source_shift)
         print("Estimating tempo, register and note times locally...", flush=True)
         _progress(10, '正在分析音频')
         try:
-            data = align_recordings(args, {}, automatic=True)
+            data, _ = align_recordings(args, {}, automatic=True)
         except (ImportError, FileNotFoundError) as exc:
             raise ValueError(f"Check the local automatic-mode dependencies in README.md: {exc}") from exc
         _progress(70, '逐音时间已算好')
@@ -275,14 +336,14 @@ def _generate(args, inputs, out):
     body = make_ass(data, lead, 160)
     body += badge_event(data, data["duration"] + float(data.get("intro_seconds") or 0))
     _progress(78, '字幕已生成')
-    if not reuse or moved:
-        write_json(doc, data)
+    if not reuse or moved or migrated:
+        write_json(doc, compact_project(data))
     ass.write_text(body, encoding="utf-8-sig")
     # 自动工程也导出与成片音轨同零点的 MIDI；有参考谱时按谱面拍位写精确时值。
-    from review_audio import midi_bytes
-    (out / "melody.mid").write_bytes(midi_bytes(data, 60/data["beat_seconds"], data.get("beat_phase", 0.)))
+    from review_audio import project_midi_bytes
+    write_binary(out / "melody.mid", project_midi_bytes(data))
     print(f"BPM {60/data['beat_seconds']:.2f}, source shift {data['source_shift']:+d}, "
-          f"{len(data['review_notes'])}/{len(data['notes'])} notes flagged.\n{doc}", flush=True)
+          f"{len(data['notes'])} notes.\n{doc}", flush=True)
     _progress(84, 'MIDI 已导出')
     print(out / "melody.mid", flush=True)
     intro = data.get("intro_seconds", 0)

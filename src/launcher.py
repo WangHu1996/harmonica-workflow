@@ -1,5 +1,4 @@
 """Small desktop entry point for a song folder. The CLI remains usable headlessly."""
-import json
 import os
 from pathlib import Path
 import queue
@@ -209,21 +208,15 @@ def start(initial=""):
             return
         root_ok = bool(folder.get().strip()) and Path(folder.get()).expanduser().is_dir()
         out = resolve_out()
-        project = (out / "notes.json").is_file()
+        has_project = (out / "notes.json").is_file()
         for kind in ("midi", "video"):
             actions[kind].configure(state="normal" if root_ok else "disabled")
-        for kind in ("jianpu", "jianpu_pdf", "review", "alpha"):
-            actions[kind].configure(state="normal" if project else "disabled")
-        preview_btn.configure(state="normal" if project else "disabled")
-        export_btn.configure(state="normal" if project else "disabled")
+        for kind in ("csv", "jianpu", "jianpu_pdf", "review", "alpha"):
+            actions[kind].configure(state="normal" if has_project else "disabled")
+        preview_btn.configure(state="normal" if has_project else "disabled")
+        export_btn.configure(state="normal" if has_project else "disabled")
         take_ok = bool(record.get().strip()) and Path(record.get()).expanduser().is_file()
         actions["record"].configure(state="normal" if root_ok and take_ok else "disabled")
-        try:
-            calib = bool(json.loads((out / "notes.json").read_text(encoding="utf-8-sig")).get("calibrated"))
-        except (OSError, ValueError):
-            calib = False
-        calib_on.configure(state="normal" if project and not calib else "disabled")
-        calib_off.configure(state="normal" if project and calib else "disabled")
         pages = sorted(out.glob(f"{song_name()} 简谱_*.png"))
         has_sheet = bool(pages) or (out / f"{song_name()} 简谱.pdf").is_file()
         exists = {"video": (out / f"{song_name()} 伴奏视频.mp4").is_file(),
@@ -235,10 +228,10 @@ def start(initial=""):
 
     def refresh_badges():
         out = resolve_out()
-        try:
-            calib = bool(json.loads((out / "notes.json").read_text(encoding="utf-8-sig")).get("calibrated"))
-        except (OSError, ValueError):
-            calib = False
+        calib, ready = project.read_calibration(out)
+        if not busy():
+            calib_on.configure(state="normal" if ready and not calib else "disabled")
+            calib_off.configure(state="normal" if calib else "disabled")
         name = song_name()
         state = {
             "calibrated": calib,
@@ -349,10 +342,7 @@ def start(initial=""):
             if not (out / "notes.json").is_file():
                 status.set("请先生成一次动态谱（MIDI）。")
                 return
-            try:
-                calibrated = bool(json.loads((out / "notes.json").read_text(encoding="utf-8-sig")).get("calibrated"))
-            except (OSError, ValueError):
-                calibrated = False
+            calibrated = project.read_calibrated(out)
             if not calibrated and not messagebox.askyesno(
                     "尚未校准", "这个工程的 MIDI 还没有标记为已校准，\n确定一键导出吗？"):
                 return
@@ -512,6 +502,7 @@ def start(initial=""):
 
     row1 = stage_row("midi")
     make(row1, "生成动态谱（MIDI）", lambda: launch("midi"), "midi")
+    make(row1, "导出 CSV", lambda: export_csv(), "csv", state="disabled")
 
     # 排版参数：去掉样式选择，只留字号/帧率/分辨率。
     row_style = ttk.Frame(stages)
@@ -577,13 +568,30 @@ def start(initial=""):
     ttk.Combobox(row6, textvariable=channel, values=("PNG 序列", "ProRes 4444", "VP9 预览"),
                  state="readonly", width=11).pack(side="left")
 
+    def export_csv():
+        doc = project.notes_path(resolve_out())
+        if not doc.is_file():
+            status.set("请先生成一次动态谱（MIDI）。")
+            sync_buttons()
+            return
+        try:
+            target = workflow.export_notes_csv(doc)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            status.set(f"CSV 导出失败：{exc}")
+        else:
+            status.set(f"已从保存的校时导出：{target}")
+
     def set_calibrated(value):
-        if not project.set_calibrated(resolve_out(), value):
-            status.set("还没有工程，请先生成一次动态谱。")
+        out = resolve_out()
+        if value and not project.read_calibration(out)[1]:
+            status.set("请先在校准页确认并保存所有乐句。")
+            return
+        if not project.set_calibrated(out, value):
+            status.set("无法保存整体校准状态，请检查工程文件后重试。")
             return
         refresh_badges()
         sync_buttons()
-        status.set("已标记为已校准。" if value else "已取消校准标记。")
+        status.set("整曲已校准，melody.mid 已更新。" if value else "已取消校准标记。")
 
     def open_path(path, missing):
         if path.exists():
@@ -717,6 +725,7 @@ def start(initial=""):
 
     tick()
     sync_buttons()
+    out_dir.trace_add("write", lambda *_: sync_buttons())
     poll()
     restore_last()
     window.mainloop()

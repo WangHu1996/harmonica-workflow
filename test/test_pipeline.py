@@ -1,59 +1,45 @@
+import csv
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-SOURCE = ROOT / "local" / "Dear Friends"
-SONG = SOURCE / "「白色相簿2」Dear Friends 原曲.mp3"
-CHART = SOURCE / "「白色相簿2」Dear Friends.txt"
+from evaluate_timing import f1, midi_notes
+
+SONG = ROOT / "demo" / "sarabande"
+REFERENCE_RATE = 44100  # MusicNet 标注坐标对应原始 WAV 采样率。
 
 
 class PipelineSmokeTest(unittest.TestCase):
-    """用 Dear Friends 的 12 秒片段跑一遍导出，确认产物齐全。"""
+    def test_sarabande_midi_and_exports(self):
+        with (SONG / "reference.csv").open(encoding="ascii", newline="") as stream:
+            reference = [(int(row["note"]), int(row["start_time"]) / REFERENCE_RATE,
+                          int(row["end_time"]) / REFERENCE_RATE) for row in csv.DictReader(stream)]
+        with tempfile.TemporaryDirectory(prefix="harmonica_sarabande_") as directory:
+            out = Path(directory)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "src" / "harmonica.py"), "auto", str(SONG),
+                 "--out", str(out), "--no-video", "--export", "jianpu,alpha", "--fps", "10"],
+                capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def setUp(self):
-        from subtitles import ffmpeg
-        self.ffmpeg = ffmpeg()
-        if not SONG.exists() or not CHART.exists():
-            self.skipTest("样例歌曲不存在")
-        self.work = Path(tempfile.mkdtemp(prefix="harmonica_smoke_"))
+            predicted = midi_notes((out / "melody.mid").read_bytes())
+            self.assertEqual([note[0] for note in predicted], [note[0] for note in reference])
+            self.assertGreaterEqual(f1(predicted, reference, tolerance=.05), .90)
+            self.assertGreaterEqual(f1(predicted, reference, check_end=True, tolerance=.10), .85)
 
-    def tearDown(self):
-        shutil.rmtree(self.work, ignore_errors=True)
-
-    def test_exports(self):
-        song = self.work / "片段"
-        song.mkdir()
-        (song / "原曲.mp3").write_bytes(self._cut(SONG, 20))
-        lines = [line for line in CHART.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
-        (song / "片段.txt").write_text("\n".join(lines[:4]) + "\n", encoding="utf-8")
-
-        out = self.work / "out"
-        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "FFMPEG": self.ffmpeg}
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "src" / "harmonica.py"), "auto", str(song),
-             "--out", str(out), "--no-video", "--export", "jianpu,alpha", "--fps", "10"],
-            capture_output=True, text=True, encoding="utf-8", env=env, cwd=str(ROOT), timeout=600)
-        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-
-        self.assertTrue((out / "notes.json").is_file())
-        self.assertTrue((out / "run.log").is_file())
-        pdf = list(out.glob("* 简谱.pdf"))
-        self.assertTrue(pdf, "缺少简谱 PDF")
-        frames = list((out / "片段 PNG序列").glob("*.png")) if (out / "片段 PNG序列").is_dir() else []
-        self.assertGreaterEqual(len(frames), 150, f"PNG 帧数不足：{len(frames)}")
-
-    def _cut(self, source, seconds):
-        target = self.work / "cut.mp3"
-        subprocess.run([self.ffmpeg, "-v", "error", "-y", "-t", str(seconds), "-i", str(source),
-                        "-c:a", "libmp3lame", "-q:a", "4", str(target)], check=True)
-        return target.read_bytes()
+            self.assertTrue((out / "notes.json").is_file())
+            self.assertTrue((out / "run.log").is_file())
+            self.assertTrue(list(out.glob("* 简谱.pdf")))
+            self.assertTrue(list(out.glob("* 简谱_*.png")))
+            frames = list((out / "sarabande PNG序列").glob("*.png"))
+            self.assertGreaterEqual(len(frames), 90)
 
 
 if __name__ == "__main__":

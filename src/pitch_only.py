@@ -24,10 +24,9 @@ def read_compact(path):
     brackets = {"(": (")", -1), "（": ("）", -1), "[": ("]", 1), "【": ("】", 1)}
     for line_no, line in enumerate(text.splitlines(), 1):
         current, stack, prefix, accidental = [], [], "", ""
-        spaces = 0
         for c in line.strip():
             if c.isspace() or c == "|":
-                spaces += 1
+                continue
             elif c in brackets:
                 stack.append(brackets[c])
                 prefix += c
@@ -35,7 +34,6 @@ def read_compact(path):
                 if not stack or stack.pop()[0] != c or not current or prefix or accidental:
                     raise ValueError(f"Unmatched octave bracket on line {line_no}.")
                 current[-1]["label"] += c
-                current[-1]["bracket_depth"] = len(stack)
             elif c in "#♯b♭":
                 if accidental:
                     raise ValueError(f"Two accidentals on line {line_no}.")
@@ -43,11 +41,8 @@ def read_compact(path):
             elif c in "1234567":
                 alter = int(accidental in ("#", "♯")) - int(accidental in ("b", "♭"))
                 p = 60 + (0, 2, 4, 5, 7, 9, 11)[int(c) - 1] + alter + 12 * sum(item[1] for item in stack)
-                # 同时保存可计算的 pitch 和可还原文本的 label。空格数附在后一个音上，供字幕使用。
-                current.append(dict(pitch=p, label=prefix + accidental + c, source_line=line_no,
-                                    word_start=not current or spaces > 0, space_before=spaces,
-                                    bracket_depth=len(stack)))
-                prefix, accidental, spaces = "", "", 0
+                current.append(dict(pitch=p, label=prefix + accidental + c, phrase=line_no))
+                prefix, accidental = "", ""
             else:
                 raise ValueError(f"Unexpected {c!r} on line {line_no}.")
         if stack or prefix or accidental:
@@ -56,25 +51,6 @@ def read_compact(path):
     if not notes:
         raise ValueError("Empty pitch sequence.")
     return notes
-
-
-def split_rows(notes, limit):
-    # 显式要求拆行时先找可断开的音组。只有括号已闭合，空格或较长间奏才允许在组间断开。
-    runs = []
-    for i, n in enumerate(notes):
-        prev = notes[i - 1] if i else None
-        new_passage = (not prev or n["source_line"] != prev["source_line"]
-                       or (not prev["bracket_depth"] and n["start"] - prev["end"] >= 1.3))
-        if new_passage or (not prev["bracket_depth"] and (n["word_start"] or len(runs[-1][1]) >= limit)):
-            runs.append((new_passage, []))
-        runs[-1][1].append(n)
-    row, used = 0, 0
-    for new_passage, word in runs:
-        if new_passage or used + len(word) > limit:
-            row, used = row + 1, 0
-        for n in word:
-            n["phrase"] = row
-        used += len(word)
 
 
 # 从第一条音轨解码出 16 kHz 单声道浮点样本。这里的采样率用于分析，成片仍读取原始音轨文件。
@@ -306,7 +282,6 @@ def align_recordings(args, anchors, automatic=False):
     backing = original if single_track else decode(args.backing)
     offset = 0 if single_track else shared_offset(original, backing)
     duration = len(backing) / RATE
-    reference = len(original) / RATE
     target_map = None
     anchors_b = anchors.get("original_to_backing", [])
     if args.same_timeline and anchors_b:
@@ -323,25 +298,21 @@ def align_recordings(args, anchors, automatic=False):
     print("Common backing offset (samples at 16 kHz):", offset, flush=True)
     features, level, attacks = salience(original, backing, None if single_track else offset)
     fixed = anchors.get("note_to_original", [])
-    uncertain = set()
-    analysis = {}
+    beat_strength = 0.
     timing_metadata = {}
     if automatic:
-        # 自动入口估计移调、拍长和逐音起点；build --pitch-only 入口使用给定 BPM 和可选锚点。
+        # 自动入口估计移调、拍长和逐音起点。
         from auto_align import estimate
         minimum_start = instrumental_intro(original, backing, offset) if not single_track and offset is not None else 0.
-        fixed, source_shift, beat, weak, analysis = estimate(
+        fixed, source_shift, beat, phase, beat_strength = estimate(
             notes, original, backing, None if single_track else offset, features, args.source_shift,
             args.bpm if target_map is None else None, earliest=minimum_start)
-        analysis["melody_search_start"] = minimum_start
-        uncertain.update(weak)
         if target_map is not None:
             from features import beat_grid
-            analysis["original_bpm"] = analysis["bpm"]
-            beat, phase, periodicity = beat_grid(backing, args.bpm)
-            analysis.update(bpm=round(60/beat, 2), beat_phase=phase, beat_strength=round(periodicity, 3))
+            beat, phase, beat_strength = beat_grid(backing, args.bpm)
         else:
-            phase = analysis["beat_phase"] + (0 if args.same_timeline else (offset or 0) / RATE)
+            phase += 0 if args.same_timeline else (offset or 0) / RATE
+        beat_strength = round(beat_strength, 3)
         timing_metadata["beat_phase"] = round(phase % beat, 6)
     else:
         minimum_start = 0.
@@ -349,48 +320,36 @@ def align_recordings(args, anchors, automatic=False):
             raise ValueError("BPM must be a positive number.")
         beat = 60 / args.bpm
     if automatic and not single_track and offset is not None:
-        # 可抵消伴奏时再独立求一次声学定时。两路起音相差超过 0.16 秒列入复核；
-        # 只有声学匹配较弱且另一候选有较强局部谐波证据时，才用新锚点重新对齐。
+        # 可抵消伴奏时再独立求一次声学定时。两路起音差距较大时，
+        # 只有声学匹配较弱且另一候选有较强局部谐波证据，才用新锚点重新对齐。
         acoustic = note_times(notes, features, level, attacks, source_shift, earliest=minimum_start)
         relative = features / np.maximum(features.max(axis=1, keepdims=True), .01)
         repairs = []
         for (number, onset), (start, _, strength) in zip(fixed, acoustic):
             if abs(onset - start) <= .16:
                 continue
-            uncertain.add(number)
             frame = round(onset / STEP)
             key = notes[number-1]["pitch"] + source_shift - BASE
             evidence = np.median(relative[frame:frame+12, key])
             if strength < .48 and evidence > max(.60, strength + .25):
                 repairs.append((number, onset))
         fixed = repairs
-        analysis["timing_method"] = "neural_and_isolated_melody"
     else:
         acoustic = None
     times = acoustic if acoustic is not None and not fixed else note_times(
         notes, features, level, attacks, source_shift, fixed, mixed_track=single_track, earliest=minimum_start)
-    review = []
-    for i, (note, (a, b, strength)) in enumerate(zip(notes, times)):
+    for note, (a, b, _) in zip(notes, times):
         if target_map is None:
             delay = 0 if args.same_timeline else (offset or 0) / RATE
             target = np.asarray([a + delay, b + delay])
         else:
             target = np.interp([a, b], *target_map)
-            if automatic:
-                lo, hi = max(0, a-1), min(reference, b+1)
-                local = np.interp([lo, hi], *target_map)
-                stretch = (local[1]-local[0]) / (hi-lo)
-                if not .55 <= stretch <= 1.8:
-                    uncertain.add(i+1)
         target = np.clip(target, 0, duration)
-        # original_start/end 供原曲参考，start/end 供成片音轨试听和字幕；pitch 仍是输入谱音高。
-        note.update(original_start=round(a, 4), original_end=round(b, 4),
-                    start=round(float(target[0]), 4), end=round(float(target[1]), 4),
-                    pitch_match=strength, backing_pitch=note["pitch"] + source_shift + back_shift)
-        if strength < .50 or i + 1 in uncertain:
-            review.append(i + 1)
+        note.update(start=round(float(target[0]), 4), end=round(float(target[1]), 4))
+        if source_shift + back_shift:
+            note["backing_pitch"] = note["pitch"] + source_shift + back_shift
     if automatic and target_map is not None:
-        # DTW 可能把几个音头压到伴奏同一帧。按 ASS 百分秒精度为每音至少留一个单位，受调整的音加入待听。
+        # DTW 可能把几个音头压到伴奏同一帧。按 ASS 百分秒精度为每音至少留一个单位。
         ends = np.array([[n["start"], n["end"]] for n in notes]).ravel()
         units = np.rint(ends * 100).astype(int)
         minimum = np.repeat(np.arange(len(notes)+1), 2)[1:-1]
@@ -400,10 +359,6 @@ def align_recordings(args, anchors, automatic=False):
         fitted = np.clip(np.maximum.accumulate(units - minimum), 0, room) + minimum
         for i in np.flatnonzero((fitted != units).reshape(-1, 2).any(axis=1)):
             notes[i]["start"], notes[i]["end"] = (fitted[2*i:2*i+2] / 100).tolist()
-            review.append(int(i)+1)
-        review = sorted(set(review))
-    if args.max_notes is not None:
-        split_rows(notes, args.max_notes)
     # 音频定时会带上拖拍和抢拍；按请求吸附到拍网格与标准时值，MIDI 与字幕都用这组标准拍位。
     if getattr(args, "quantize", True):
         from quantize import quantize as snap
@@ -411,21 +366,14 @@ def align_recordings(args, anchors, automatic=False):
         applied = False
         if automatic:
             from rhythm_prior import apply_profile, load_profile
-            applied = apply_profile(notes, beat, phase, duration, analysis["beat_strength"], load_profile())
-            analysis["quantization_method"] = "calibrated_rhythm_prior" if applied else "eighth_beat"
+            applied = apply_profile(notes, beat, phase, duration, beat_strength, load_profile())
         if not applied:
             snap(notes, beat, phase)
         timing_metadata["rhythm_zero"] = round(phase, 4)
         timing_metadata["meter"] = 4.0
-    for note in notes:
-        if args.max_notes is None:
-            note["phrase"] = note["source_line"]
-        del note["bracket_depth"]
     if target_map is not None:
         timing_metadata["original_to_backing_map"] = [axis.tolist() for axis in target_map]
-    return dict(version=1, notation="compact", duration=duration, original_duration=reference,
-                **timing_metadata,
-                beat_seconds=beat, **({"analysis": analysis} if analysis else {}),
-                tonic_label="1 = C", source_shift=source_shift, backing_shift=back_shift,
-                common_offset_seconds=None if offset is None else offset / RATE, review_notes=review,
-                review_phrases=sorted({notes[i - 1]["phrase"] for i in review}), notes=notes)
+    elif offset is not None:
+        timing_metadata["common_offset_seconds"] = offset / RATE
+    return (dict(duration=duration, beat_seconds=beat, source_shift=source_shift,
+                 calibrated=False, calibrated_phrases=[], notes=notes, **timing_metadata), beat_strength)

@@ -86,7 +86,7 @@ def apply_profile(notes, beat, phase, duration, strength, profile):
         following = i + 1 < len(notes)
         room = ((starts[i+1] if following else last) - tick) / 8
         wanted = held
-        if following and note["source_line"] == notes[i+1]["source_line"]:
+        if following and note["phrase"] == notes[i+1]["phrase"]:
             rest = (notes[i+1]["start"] - note["end"]) / beat
             if rest < .35:
                 wanted = room

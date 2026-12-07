@@ -8,6 +8,7 @@ import mido
 import numpy as np
 
 from pitch_only import align_recordings
+from project import calibration_state
 from quantize import quantize
 from review_audio import midi_bytes
 from rhythm_prior import apply_profile, fit_profile
@@ -53,7 +54,7 @@ def samples(folder):
     result = []
     for doc in sorted(folder.glob("*/自动出谱/notes.json")):
         data = json.loads(doc.read_text(encoding="utf-8-sig"))
-        if not data.get("calibrated"):
+        if not calibration_state(data)[2]:
             continue
         gold = midi_notes(doc.with_name("melody.mid").read_bytes())
         if gold != midi_notes(export(data)):
@@ -66,19 +67,18 @@ def fresh_timing(folder):
     # 与 auto 共用素材发现与声学对齐，关闭最后一步量化，两个方法共享同一次预测。
     args = SimpleNamespace(folder=folder, original=None, backing=None, score=None, background=None,
                            do="C4", score_on_original=False, source_shift="auto", bpm=None,
-                           max_notes=None, backing_shift="auto", quantize=False)
+                           backing_shift="auto", quantize=False)
     args.score, args.original, args.backing, _ = _assets(args)
     args.same_timeline = args.original == args.backing
     return align_recordings(args, {}, automatic=True)
 
 
-def compare(raw, gold, profile):
+def compare(raw, strength, gold, profile):
     beat, phase = raw["beat_seconds"], raw["beat_phase"]
     results = []
     for learned in (False, True):
         data = deepcopy(raw)
-        applied = learned and apply_profile(data["notes"], beat, phase, data["duration"],
-                                            data["analysis"]["beat_strength"], profile)
+        applied = learned and apply_profile(data["notes"], beat, phase, data["duration"], strength, profile)
         if not applied:
             quantize(data["notes"], beat, phase)
         data.update(rhythm_zero=round(phase, 4), meter=4.)
@@ -94,7 +94,8 @@ def evaluate_folder(root, save_profile=None):
     rows = []
     for i, (folder, _, gold) in enumerate(songs):
         profile = fit_profile([d for j, (_, d, _) in enumerate(songs) if j != i])
-        old, new = compare(fresh_timing(folder), gold, profile)
+        raw, strength = fresh_timing(folder)
+        old, new = compare(raw, strength, gold, profile)
         rows.append([*old, *new])
         print(f"{folder.name} ({len(gold)} 音) 起音 {old[0]:.1%} -> {new[0]:.1%}，"
               f"起止同时命中 {old[1]:.1%} -> {new[1]:.1%}", flush=True)

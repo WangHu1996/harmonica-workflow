@@ -3,9 +3,18 @@
 界面层只负责取值和显示，具体读写都放在这里，便于测试与后续迁移。
 """
 import json
+from itertools import groupby
 from pathlib import Path
 
 LAST_FILE = Path(__file__).resolve().parent.parent / ".last.json"
+PROJECT_FIELDS = frozenset({
+    "notes", "original", "backing", "background", "title", "duration", "intro_seconds", "layout",
+    "source_shift", "auto_inputs", "beat_seconds", "beat_phase", "rhythm_zero", "meter",
+    "common_offset_seconds", "original_to_backing_map", "review_sync_seconds",
+    "calibrated", "calibrated_phrases", "timing_edited",
+})
+NOTE_FIELDS = frozenset({"pitch", "label", "phrase", "start", "end", "beat_start", "beats", "backing_pitch"})
+LAYOUT_FIELDS = frozenset({"placement", "font_size", "x", "y", "row_gap", "accidental_scale", "badge"})
 
 
 def song_name(title, folder):
@@ -28,28 +37,85 @@ def notes_path(out):
     return Path(out) / "notes.json"
 
 
-def read_calibrated(out):
-    """工程是否已标记校准；文件缺失或字段缺失都按未校准处理。"""
+def notes_by_phrase(notes):
+    return {phrase: list(group) for phrase, group in groupby(notes, key=lambda n: n.get("phrase", 1))}
+
+
+def calibration_state(data):
+    phrases = set(notes_by_phrase(data.get("notes", [])))
+    overall = data.get("calibrated") is True
+    confirmed = set(data.get("calibrated_phrases", phrases if overall else ())) & phrases
+    ready = bool(phrases) and confirmed == phrases
+    return confirmed, ready, overall and ready
+
+
+def compact_note(note):
+    result = {key: value for key, value in note.items() if key in NOTE_FIELDS}
+    if result.get("backing_pitch") == result.get("pitch"):
+        result.pop("backing_pitch", None)
+    return result
+
+
+def compact_project(data):
+    """只保存当前工作流读取的工程和音符字段。"""
+    result = {key: value for key, value in data.items() if key in PROJECT_FIELDS and value is not None}
+    notes = [compact_note(note) for note in data.get("notes", [])]
+    result["notes"] = notes
+    if isinstance(result.get("layout"), dict):
+        result["layout"] = {key: value for key, value in result["layout"].items() if key in LAYOUT_FIELDS}
+    if isinstance(result.get("auto_inputs"), dict):
+        result["auto_inputs"] = {key: value for key, value in result["auto_inputs"].items()
+                                 if key in ("files", "bpm", "source_shift")}
+    confirmed, _, overall = calibration_state(data)
+    if data.get("manually_reviewed"):
+        result["timing_edited"] = True
+    # 旧版在句中复制到后面时可能把一个编号拆成两段。分配独立编号，保留原有分句。
+    seen = set()
+    next_id = max(notes_by_phrase(notes), default=0) + 1
+    for phrase, group in groupby(notes, key=lambda n: n.get("phrase", 1)):
+        if phrase in seen:
+            for note in group:
+                note["phrase"] = next_id
+            if phrase in confirmed:
+                confirmed.add(next_id)
+            next_id += 1
+        seen.add(phrase)
+    result.update(calibrated_phrases=sorted(confirmed), calibrated=overall)
+    return result
+
+
+def read_calibration(out):
     try:
         data = json.loads(notes_path(out).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return False
-    return bool(data.get("calibrated"))
+        _, ready, calibrated = calibration_state(data)
+        return calibrated, ready
+    except (OSError, ValueError, TypeError):
+        return False, False
+
+
+def read_calibrated(out):
+    return read_calibration(out)[0]
 
 
 def set_calibrated(out, value):
-    """写入校准标记；返回是否成功。"""
+    """只在全曲乐句都已确认时允许标记整体校准。"""
+    from workflow import project_lock, save_calibrated_project, write_json
+
     path = notes_path(out)
     if not path.is_file():
         return False
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        with project_lock(path.parent):
+            data = compact_project(json.loads(path.read_text(encoding="utf-8-sig")))
+            if value and not calibration_state(data)[1]:
+                return False
+            data["calibrated"] = bool(value)
+            if value:
+                save_calibrated_project(path, data)
+            else:
+                write_json(path, data)
+    except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
         return False
-    data["calibrated"] = bool(value)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
     return True
 
 

@@ -101,7 +101,6 @@ def estimate(notes, original, backing, offset, features, requested_shift, bpm, e
     choice = int(np.argmax(scores))
     shift = int(shifts[choice])
     path = _path(evidence, holds, ticks, keys, np.array([shift]), trace=True)
-    uncertain = []
     anchors = []
     for i, (frame, pitch) in enumerate(zip(path, keys + shift)):
         lo = max(0, frame-5, (path[i-1]+frame)//2+1 if i else 0)
@@ -112,28 +111,7 @@ def estimate(notes, original, backing, offset, features, requested_shift, bpm, e
         t = int(round((frame+j)/2))
         t = max(t, anchors[-1][1]+7 if anchors else first)
         anchors.append((i+1, t))
-        left = path[i-1]+7 if i else 0
-        right = path[i+1]-7 if i+1<len(path) else len(model)-8
-        # 检查相邻谱音之间是否还有接近当前得分的其他起音；有多解时把该音列入待听清单。
-        alternatives = ticks[(ticks >= left) & (ticks <= right) &
-                             (abs(ticks-frame) > 12) & (abs(ticks-frame) < 160)]
-        ambiguous = (len(alternatives) and
-                     evidence[alternatives,pitch].max() >= evidence[frame,pitch] - .32)
-        if near[frame,pitch] < .52 or sustain[frame,pitch] < .25 or ambiguous:
-            uncertain.append(i+1)
     if anchors[-1][1] + 6 >= len(features):
         raise ValueError("The recording is too short to fit the score attacks.")
-    # shift_margin 是前两种全曲移调的分差除以谱音数。它与节拍强度一样，都属于诊断量。
-    info = dict(bpm=round(60/beat, 2), beat_phase=phase, beat_strength=round(periodicity, 3),
-                shift_margin=round(float((scores[choice]-np.sort(scores)[-2])/len(notes)),3)
-                if len(scores)>1 else None)
-    # 连续同音容易混淆是哪一次重吹。只要其中一个被判为不确定，就把相连的同音一并标出。
-    flagged = set(uncertain)
-    for i in uncertain:
-        for direction in (-1, 1):
-            j = i-1+direction
-            while 0 <= j < len(keys) and keys[j] == keys[i-1]:
-                flagged.add(j+1)
-                j += direction
-    return [(n, round(t*STEP,2)) for n,t in anchors], shift, beat, sorted(flagged), info
+    return [(n, round(t*STEP,2)) for n,t in anchors], shift, beat, phase, periodicity
 

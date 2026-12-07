@@ -83,18 +83,6 @@ def pitch_shift(value, x, y):
     return min(choices)[2]
 
 
-def score_features(events):
-    # 以第一个谱面事件为数组起点，同时返回该起点的名义秒数，免得截去前奏后丢失谱面零点。
-    first = int(np.floor(min(n["score_start"] for n in events) / STEP))
-    last = int(np.ceil(max(n["score_end"] for n in events) / STEP))
-    matrix = np.zeros((last - first + 1, 12), dtype=np.float32)
-    for n in events:
-        start = max(0, round(n["score_start"] / STEP) - first)
-        stop = max(start + 1, round(n["score_end"] / STEP) - first)
-        matrix[start:stop, n["pitch"] % 12] += 1
-    return normalize(matrix), first * STEP
-
-
 def path(x, y, open_left, open_right):
     # 动态时间规整（DTW）的横、纵步允许两段音乐在同一音上停留不同帧数；对角步表示一起前进。
     # 前缀最小值用于一次求出整行的横向候选，pointers 保存回溯方向。

@@ -9,17 +9,16 @@ const message = text => { el('status').textContent = text; };
 const waveformSize = 172;
 
 let data, token, revision, alignment, origin, buffers, context, grid, savedGrid;
-let ranges = [], row = 0, selected = 0, weak, reviewed, baseline, history = [], rowOf = [];
+let ranges = [], row = 0, selected = 0, confirmed, calibrated, baseline, history = [], rowOf = [];
 let picked = new Set();
 let structureDirty = false;
 let clipboard = null;
 let marquee = null;
-let position = 0, playback = null, session = null, busy = false;
+let position = 0, playback = null, busy = false;
 let playRequest = 0;
 let midiCache = null;
 let structureVersion = 0;
 let redoStack = [];
-let pendingCalib = null;
 let autoSaveTimer = null;
 let drag = null;
 let zoomX = 1, zoomY = 1;
@@ -68,6 +67,7 @@ function setupMixer(levels) {
 
 function midiEvents() {
   const payload = {revision, changes:changes(), grid, v:structureVersion};
+  if (structureDirty) payload.notes = data.notes;
   const key = JSON.stringify(payload);
   if (midiCache?.key === key) return midiCache.promise;
   const entry = {key, events:null};
@@ -90,13 +90,42 @@ function refreshMidi() {
   midiEvents().then(() => { showMidiLength(); draw(); }).catch(() => {});
 }
 
-// 顶部校准状态：页面里一改就同步，保存后也会按服务端的值刷新。
 function updateCalib() {
-  const ok = !!data.calibrated;
-  el('calibState').textContent = ok ? '状态：已校准' : '状态：未校准';
-  el('calibState').style.color = ok ? '#1f7a3f' : '#a15c00';
-  el('calibOn').disabled = ok;
-  el('calibOff').disabled = !ok;
+  const locked = busy;
+  const bar = el('phraseTimeline');
+  const total = timelineEnd();
+  if (bar.children.length !== ranges.length) {
+    bar.replaceChildren(...ranges.map((_, index) => {
+      const button = document.createElement('button');
+      button.textContent = index + 1;
+      button.onclick = () => choose(ranges[index][0]);
+      return button;
+    }));
+  }
+  let count = 0;
+  for (const [index, button] of [...bar.children].entries()) {
+    const first = data.notes[ranges[index][0]], last = data.notes[ranges[index].at(-1)];
+    const done = confirmed.has(first.phrase);
+    if (done) count++;
+    const left = clamp(first.start, 0, total), right = clamp(last.end, left, total);
+    button.style.setProperty('--phrase-start', 100*left/total+'%');
+    button.style.setProperty('--phrase-width', 100*(right-left)/total+'%');
+    button.dataset.confirmed = done;
+    button.title = `第 ${index+1} 句 · ${first.start.toFixed(2)}–${last.end.toFixed(2)} 秒 · ${done ? '已确认' : '待确认'}`;
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-current', index === row);
+    button.disabled = locked;
+  }
+  const current = bar.children[row];
+  const done = current?.dataset.confirmed === 'true';
+  el('currentPhrase').textContent = `第 ${row+1} 句`;
+  el('confirmRow').textContent = done ? '取消本句确认' : '确认本句';
+  el('confirmRow').setAttribute('aria-pressed', done);
+  el('confirmRow').disabled = locked;
+  el('phraseProgress').textContent = `已确认 ${count} / ${ranges.length} 句`;
+  el('calibState').textContent = calibrated ? '整曲已校准' : '整曲未校准';
+  el('calibOn').disabled = locked || calibrated || !ranges.length || count !== ranges.length;
+  el('calibOff').disabled = locked || !calibrated;
 }
 
 function showMidiLength() {
@@ -105,11 +134,15 @@ function showMidiLength() {
     note.end.toFixed(3) + ' 秒 · MIDI 时值 ' + (normalized ? normalized.beats + ' 拍' : '…');
 }
 
-function bounds(adjustment = grid.adjustment) {
-  if (!buffers.original) return [0, Math.min(data.duration, buffers.backing.duration)];
+function timelineEnd() {
+  return Math.min(data.duration, buffers.backing.duration);
+}
+
+function overlapBounds(adjustment = grid.adjustment) {
+  if (!buffers.original) return [0, timelineEnd()];
   const referenceZero = origin + adjustment;
   return [Math.max(0, referenceZero),
-          Math.min(data.duration, buffers.backing.duration, referenceZero + buffers.original.duration)];
+          Math.min(timelineEnd(), referenceZero + buffers.original.duration)];
 }
 
 function currentTime() {
@@ -182,8 +215,6 @@ function edgeZone(n, a, b, width) {
 function syncFields() {
   const n = data.notes[selected], beat = 60/grid.bpm;
   if (!n) return;
-  el('start').value = n.start;
-  el('end').value = n.end;
   el('beatStart').value = round((n.start-grid.phase)/beat);
   el('beatLength').value = round((n.end-n.start)/beat);
   el('current').textContent = '第 ' + (selected+1) + ' 音 · ' + n.start.toFixed(3) + '–' +
@@ -205,27 +236,42 @@ function validateNotes() {
 }
 
 function capture() {
-  return { times: data.notes.map(n => [n.start, n.end]), reviewed: [...reviewed],
+  return { times: data.notes.map(n => [n.start, n.end]), confirmed: [...confirmed], calibrated, grid: {...grid},
            picked: [...picked], notes: JSON.parse(JSON.stringify(data.notes)), changed: structureDirty };
 }
 
 function restore(snapshot) {
-  if (snapshot.notes) {
-    data.notes = JSON.parse(JSON.stringify(snapshot.notes));
-    rebuildRanges();
-  } else {
-    snapshot.times.forEach(([start, end], i) => Object.assign(data.notes[i], {start, end}));
-  }
-  reviewed = new Set(snapshot.reviewed);
+  data.notes = JSON.parse(JSON.stringify(snapshot.notes));
+  confirmed = new Set(snapshot.confirmed);
+  calibrated = snapshot.calibrated;
+  grid = {...snapshot.grid};
+  position = clamp(position, 0, timelineEnd());
   picked = new Set(snapshot.picked || []);
   structureDirty = !!snapshot.changed;
-  row = Math.min(row, Math.max(0, ranges.length-1));
+  rebuildRanges();
   selected = Math.min(selected, data.notes.length-1);
-  renderRow?.();
+  row = rowOf[selected];
   draw();
 }
 
-// 增删音符后按 phrase 重新分组；乐句下拉和行号一起更新。
+function invalidateEditedPhrases(before) {
+  const byPhrase = notes => {
+    const groups = new Map();
+    for (const note of notes) {
+      if (!groups.has(note.phrase)) groups.set(note.phrase, []);
+      groups.get(note.phrase).push(note);
+    }
+    return groups;
+  };
+  const previous = byPhrase(before.notes), current = byPhrase(data.notes);
+  for (const phrase of new Set([...previous.keys(), ...current.keys()])) {
+    if (JSON.stringify(previous.get(phrase)) !== JSON.stringify(current.get(phrase))) {
+      confirmed.delete(phrase);
+      calibrated = false;
+    }
+  }
+}
+
 function rebuildRanges() {
   ranges = []; rowOf = [];
   data.notes.forEach((n, i) => {
@@ -233,13 +279,6 @@ function rebuildRanges() {
     ranges.at(-1).push(i);
     rowOf[i] = ranges.length-1;
   });
-  const select = el('phrase');
-  const keep = select.value;
-  select.replaceChildren();
-  for (const [i, items] of ranges.entries()) {
-    select.add(new Option('第 '+(i+1)+' 句 · '+data.notes[items[0]].start.toFixed(2)+' 秒', i));
-  }
-  select.value = String(Math.min(Number(keep)||0, ranges.length-1));
 }
 
 function pickedIndices() {
@@ -248,16 +287,12 @@ function pickedIndices() {
 
 // 删除所选（或当前音）；保存时按整表提交，序号会重新排列。
 function deletePicked() {
-  if (session || busy) return;
+  if (busy) return;
   const gone = new Set(pickedIndices());
   if (!gone.size || gone.size >= data.notes.length) return;
   const before = capture();
-  const kept = [], map = new Map();
-  data.notes.forEach((n, i) => {
-    if (!gone.has(i)) { kept.push(n); map.set(i+1, kept.length); }
-  });
-  data.notes = kept;
-  reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
+  data.notes = data.notes.filter((_, i) => !gone.has(i));
+  invalidateEditedPhrases(before);
   picked.clear();
   structureDirty = true;
   structureVersion += 1;
@@ -273,7 +308,7 @@ function deletePicked() {
 
 // 复制所选到本句后面：整段平移一个“句长 + 一拍”，后面要有足够空拍。
 function duplicatePicked() {
-  if (session || busy) return;
+  if (busy) return;
   const src = pickedIndices();
   if (!src.length) return;
   const first = src[0], last = src[src.length-1];
@@ -293,11 +328,10 @@ function duplicatePicked() {
     end: round(data.notes[i].end + shift),
     phrase,
   }));
+  const split = data.notes[last].phrase;
+  for (let i = last+1; data.notes[i]?.phrase === split; i++) data.notes[i].phrase = phrase + 1;
   data.notes.splice(last+1, 0, ...copies);
-  const map = new Map();
-  for (let i = 0; i <= last; i++) map.set(i+1, i+1);
-  for (let i = last+1; i < data.notes.length - copies.length; i++) map.set(i+1, i+1+copies.length);
-  reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
+  invalidateEditedPhrases(before);
   picked = new Set(copies.map((_, k) => last+1+k));
   structureDirty = true;
   structureVersion += 1;
@@ -316,7 +350,7 @@ function relabel(pitch) {
   const names = [0, 2, 4, 5, 7, 9, 11];
   const pc = ((pitch % 12) + 12) % 12;
   let best = {d: 0, acc: 0, cost: 99};
-  for (let d = 0; d < 7; d++) for (const acc of (0, -1, 1)) {
+  for (let d = 0; d < 7; d++) for (const acc of [0, -1, 1]) {
     const diff = Math.abs((((names[d] + acc) % 12) + 12) % 12 - pc);
     const cost = Math.min(diff, 12 - diff);
     if (cost < best.cost) best = {d, acc, cost};
@@ -330,14 +364,22 @@ function relabel(pitch) {
 
 // 升降半音或八度：作用于选中的音（没选就当前音）。
 function transpose(semitones) {
+  if (busy) return;
   const ids = pickedIndices();
   if (!ids.length) return;
-  edit(() => ids.forEach(i => {
-    const note = data.notes[i];
-    const pitch = clamp(note.pitch + semitones, 0, 127);
-    note.pitch = pitch;
-    note.label = relabel(pitch);
-  }));
+  edit(() => {
+    for (const i of ids) {
+      const note = data.notes[i];
+      const pitch = clamp(note.pitch + semitones, 0, 127);
+      if (pitch === note.pitch) continue;
+      if (note.backing_pitch !== undefined) {
+        note.backing_pitch = clamp(note.backing_pitch + pitch - note.pitch, 0, 127);
+      }
+      note.pitch = pitch;
+      note.label = relabel(pitch);
+      structureDirty = true;
+    }
+  });
   refreshMidi();
 }
 
@@ -368,7 +410,7 @@ function phraseNotes(phrase) {
   return data.notes.filter(n => n.phrase === phrase).sort((a, b) => a.start - b.start);
 }
 function saveTemplate() {
-  if (session || busy || !data.notes.length) return;
+  if (busy || !data.notes.length) return;
   const phrase = data.notes[selected]?.phrase ?? 1;
   const notes = phraseNotes(phrase);
   if (!notes.length) return;
@@ -382,7 +424,7 @@ function saveTemplate() {
   message(`已把第 ${phrase} 句的节奏存为模板。`);
 }
 function applyTemplate() {
-  if (session || busy || !data.notes.length) return;
+  if (busy || !data.notes.length) return;
   const list = loadTemplates(), index = Number(el('templates').value);
   const template = list[index];
   if (!template) { message('先存一个模板。'); return; }
@@ -390,34 +432,17 @@ function applyTemplate() {
   const targets = phraseNotes(phrase);
   if (!targets.length) return;
   const beat = 60 / grid.bpm, base = targets[0].start;
-  const before = capture();
-  const limit = targets.map(n => n.start).concat(data.duration).filter(v => v > base).sort((a, b) => a - b);
-  template.notes.forEach((step, i) => {
+  edit(() => template.notes.forEach((step, i) => {
     const note = targets[i];
     if (!note) return;
-    const start = round(base + step.o * beat);
-    const end = round(start + Math.max(beat * .125, step.b * beat));
-    note.start = start;
-    note.end = Math.min(end, data.duration);
-    if (data.rhythm_zero !== undefined) {
-      note.beat_start = round((note.start - Number(data.rhythm_zero)) / beat);
-      note.beats = round((note.end - note.start) / beat);
-    }
-  });
-  structureDirty = true;
-  structureVersion += 1;
-  redoStack.length = 0;
-  rebuildRanges();
-  row = rowOf[selected];
-  history.push(before);
-  renderRow(); renderControls(); draw();
-  refreshMidi();
-  message(`已套用「${template.name}」到第 ${phrase} 句（共 ${targets.length} 音）。`);
+    note.start = round(base + step.o * beat);
+    note.end = Math.min(round(note.start + Math.max(beat * .125, step.b * beat)), data.duration);
+  }), `已套用「${template.name}」到第 ${row+1} 句。`);
 }
 
 // 在播放头处插入一个指定音高的音；时值取「时值」输入框，找不到就按半拍。
 function insertNote() {
-  if (session || busy) return;
+  if (busy) return;
   const raw = el('newPitch').value.trim();
   if (!/[1-7]/.test(raw)) { message('请输入音高，例如 5、#4、(6 或 [1。'); return; }
   const digit = Number(raw.match(/[1-7]/)[0]);
@@ -427,7 +452,8 @@ function insertNote() {
     else if ('[【'.includes(c)) octave += 1;
   }
   const alter = /[#♯]/.test(raw) ? 1 : /[b♭]/.test(raw) ? -1 : 0;
-  const pitch = 60 + (0, 2, 4, 5, 7, 9, 11)[digit - 1] + alter + 12 * octave;
+  const pitch = 60 + [0, 2, 4, 5, 7, 9, 11][digit - 1] + alter + 12 * octave;
+  if (pitch < 0 || pitch > 127) { message('插入音高超出 MIDI 范围。'); return; }
   const beatSeconds = 60 / grid.bpm;
   const start = round(clamp(position, 0, data.duration));
   const beats = Number(el('beatLength').value) || .5;
@@ -439,16 +465,9 @@ function insertNote() {
   const at = cut < 0 ? data.notes.length : cut;
   const phrase = data.notes[at-1]?.phrase ?? data.notes[at]?.phrase ?? 1;
   const before = capture();
-  const note = {pitch, label: raw, start, end, phrase,
-                source_line: data.notes[at-1]?.source_line ?? data.notes[at]?.source_line ?? 1};
-  if (data.rhythm_zero !== undefined) {
-    note.beat_start = round((start - Number(data.rhythm_zero)) / beatSeconds);
-    note.beats = round((end - start) / beatSeconds);
-  }
+  const note = {pitch, label: raw, start, end, phrase};
   data.notes.splice(at, 0, note);
-  const map = new Map();
-  data.notes.forEach((_, i) => map.set(i < at ? i+1 : i, i+1));
-  reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
+  invalidateEditedPhrases(before);
   picked = new Set([at]);
   selected = at;
   structureDirty = true;
@@ -482,27 +501,15 @@ function pasteClipboard() {
   const cut = index < 0 ? data.notes.length : index;
   // 落在某一句内部时沿用这一句的编号；只有两句之间的空档才开新句。
   const phrase = data.notes[cut-1]?.phrase ?? data.notes[cut]?.phrase ?? 1;
-  const beatSeconds = 60 / grid.bpm;
-  const zero = Number(data.rhythm_zero ?? data.beat_phase ?? 0);
-  const items = clipboard.notes.map(c => {
-    const start = round(at + c.offset), end = round(start + c.length);
-    const note = {...JSON.parse(JSON.stringify(c.note)), start, end, phrase};
-    if (data.rhythm_zero !== undefined && beatSeconds > 0) {
-      note.beat_start = round((start - zero) / beatSeconds);
-      note.beats = round((end - start) / beatSeconds);
-    }
-    return note;
-  });
+  const items = clipboard.notes.map(c => ({...c.note,
+    start: round(at + c.offset), end: round(at + c.offset + c.length), phrase,
+  }));
   if (items.at(-1).end > data.duration) { message('粘贴位置太靠后，超出了音频长度。'); return; }
   const busyAt = data.notes.some(n => items.some(it => it.start < n.end - 1e-6 && it.end > n.start + 1e-6));
   if (busyAt) { message('这里已有音符，先把播放头移到空拍处再粘贴。'); return; }
   const before = capture();
   data.notes.splice(cut, 0, ...items);
-  const map = new Map();
-  data.notes.forEach((_, i) => {
-    map.set(i < cut ? i+1 : i+1-items.length, i+1);
-  });
-  reviewed = new Set([...reviewed].map(i => map.get(i)).filter(Boolean));
+  invalidateEditedPhrases(before);
   picked = new Set(items.map((_, k) => cut+k));
   structureDirty = true;
   structureVersion += 1;
@@ -518,10 +525,9 @@ function pasteClipboard() {
 
 function changes() {
   if (structureDirty || baseline.notes.length !== data.notes.length) return [];
-  const seen = new Set(baseline.reviewed);
   return data.notes.flatMap((n, i) => {
     const [start, end] = baseline.times[i];
-    return start !== n.start || end !== n.end || reviewed.has(i+1) !== seen.has(i+1)
+    return start !== n.start || end !== n.end
       ? [{note:i+1, start:n.start, end:n.end}] : [];
   });
 }
@@ -531,7 +537,8 @@ function gridChanged() {
 }
 
 function dirty() {
-  return structureDirty || gridChanged() || changes().length > 0;
+  return structureDirty || gridChanged() || changes().length > 0 || calibrated !== baseline.calibrated ||
+    confirmed.size !== baseline.confirmed.length || baseline.confirmed.some(phrase => !confirmed.has(phrase));
 }
 
 function noteLabel(n) {
@@ -545,29 +552,24 @@ function noteLabel(n) {
   return text + '\u0307'.repeat(Math.max(0, octave)) + '\u0323'.repeat(Math.max(0, -octave));
 }
 
-// 乐句下拉、音符按钮和时值输入只描述当前乐句；切换乐句时单独刷新，避免整页控件重绘。
+// 切换乐句时更新音符按钮与校准状态。
 function renderRow(updateFields = true) {
   const n = data.notes[selected], indices = ranges[row];
   const beat = 60 / grid.bpm;
   if (updateFields) {
-    el('start').value = n.start;
-    el('end').value = n.end;
     el('beatStart').value = round((n.start-grid.phase)/beat);
     el('beatLength').value = round((n.end-n.start)/beat);
   }
-  el('phrase').value = row;
   const box = el('notes');
   box.replaceChildren(...indices.map(i => {
     const b = document.createElement('button');
     b.textContent = noteLabel(data.notes[i]);
     b.dataset.index = i;
-    b.classList.toggle('weak', weak.has(i+1) && !reviewed.has(i+1));
     b.setAttribute('aria-pressed', String(i === selected));
     b.onclick = () => choose(i);
     return b;
   }));
-  const remaining = [...weak].filter(i => !reviewed.has(i)).length;
-  el('pending').textContent = '待听 ' + remaining + ' 音';
+  updateCalib();
   const pendingMidi = midiEvents();
   showMidiLength();
   pendingMidi.then(() => { showMidiLength(); draw(); }, () => { showMidiLength(); });
@@ -578,22 +580,17 @@ function renderControls(updateFields = true) {
   el('phase').value = grid.phase.toFixed(3);
   el('bpm').value = Number(grid.bpm.toFixed(5));
   el('adjustment').value = grid.adjustment.toFixed(3);
-  const locked = !!session || busy;
-  el('nextWeak').disabled = locked || ![...weak].filter(i => !reviewed.has(i)).length;
+  const locked = busy;
   el('deleteSel').disabled = locked || !data.notes.length;
   el('duplicateSel').disabled = locked || !data.notes.length;
-  for (const id of ['phrase','apply','setStart','setEnd','beatStart','beatLength','applyBeats','shiftLeft','shiftRight','confirm','confirmRow','quantize',
-                     'arm','bpm','phase','snap','setPhase','adjustment','earlier','later','resetOffset','midi',
+  for (const id of ['beatStart','beatLength','applyBeats','shiftLeft','shiftRight','quantize',
+                     'bpm','phase','snap','setPhase','adjustment','earlier','later','resetOffset','midi',
                      'listen','single','speed','track','click','synth','seek']) el(id).disabled = locked;
-  for (const id of ['tap','finish','cancel']) el(id).disabled = !session;
   el('synth').disabled = locked || el('track').value === 'off';
   el('save').disabled = locked || !dirty();
   el('undo').disabled = locked || !history.length;
   el('redo').disabled = locked || !redoStack.length;
-  el('undo').disabled = locked || !history.length;
-  const [start,end] = bounds();
-  el('seek').min = start;
-  el('seek').max = end;
+  const [start,end] = overlapBounds();
   const timing = alignment === 'offset' ? '自动偏移 ' + (origin >= 0 ? '+' : '') + origin.toFixed(3) + ' 秒'
     : alignment === 'warp' ? '已按时间映射拉齐原曲' : '单音轨';
   el('alignmentStatus').textContent = timing + ' · 重叠 ' + start.toFixed(2) + '–' + end.toFixed(2) + ' 秒';
@@ -612,7 +609,7 @@ function rowAt(time) {
 
 function follow(time) {
   // 手动平移查看空拍时先不抢视图，定位或开始播放后会退出自由视图再恢复随动。
-  if (!playback || session || busy || free || !el('follow').checked) return;
+  if (!playback || busy || free || !el('follow').checked) return;
   showRow(time);
 }
 
@@ -628,13 +625,16 @@ function showRow(time) {
 }
 
 function choose(i, seekThere = true) {
-  if (session || busy) return;
+  if (busy) return;
   free = null;
   selected = i;
-  row = ranges.findIndex(items => items.includes(i));
-  if (seekThere) seek(data.notes[i].start, false);
+  row = rowOf[i];
+  if (seekThere) {
+    stop();
+    position = clamp(data.notes[i].start, 0, timelineEnd());
+    draw();
+  }
   renderControls();
-  updateCalib();
 }
 
 function stop() {
@@ -651,13 +651,13 @@ function seek(time, resume = true) {
   const end = playback?.end;
   const wasPlaying = !!playback;
   stop();
-  position = clamp(time, ...bounds());
+  position = clamp(time, 0, timelineEnd());
   // 自由视图里定位到窗口外（比如拖进度条）时回到乐句视图，播放头才看得到。
   const [va,vb] = viewport();
   if (free && (position < va || position > vb)) {
     free = null;
     showRow(position);
-  } else if (!wasPlaying && !session && !busy && el('follow').checked) {
+  } else if (!wasPlaying && !busy && el('follow').checked) {
     showRow(position);
   }
   if (end && resume) play(position, Math.max(position+.02, end));
@@ -691,9 +691,9 @@ async function play(start, end) {
     const synth = layer === 'off' || el('synth').checked;
     const [events] = await Promise.all([synth ? midiEvents() : null, context.resume()]);
     if (request !== playRequest) return;
-    const [min, max] = bounds();
-    start = clamp(start, min, max);
-    end = clamp(end ?? max, min, max);
+    const max = timelineEnd();
+    start = clamp(start, 0, max);
+    end = clamp(end ?? max, 0, max);
     if (end - start < .01) { message('当前位置已到试听边界。'); return; }
     const rate = Number(el('speed').value);
     const clock = context.currentTime + .045;
@@ -701,13 +701,14 @@ async function play(start, end) {
     const useOriginal = layer === 'original' && !!buffers.original;
     const buffer = useOriginal ? buffers.original : buffers.backing;
     const zero = useOriginal ? origin + grid.adjustment : 0;
-    if (layer !== 'off') {
+    const soundStart = Math.max(start, zero), soundEnd = Math.min(end, zero + buffer.duration);
+    if (layer !== 'off' && soundEnd > soundStart) {
       const track = context.createBufferSource();
       track.buffer = buffer;
       track.playbackRate.value = rate;
       track.connect(mixer[layer]);
-      track.start(clock, Math.max(0, start-zero));
-      track.stop(clock+(end-start)/rate);
+      track.start(clock+(soundStart-start)/rate, soundStart-zero);
+      track.stop(clock+(soundEnd-start)/rate);
       nodes.push(track);
     }
     if (events) {
@@ -757,7 +758,7 @@ async function listenNotes(first, last, before, after) {
 }
 
 function viewport() {
-  const [min,max] = bounds();
+  const min = 0, max = timelineEnd();
   if (free) {
     const span = Math.max(.12, Math.min(free.b-free.a, max-min));
     const a = clamp(free.a, min, max-span);
@@ -811,7 +812,7 @@ function setZoomX(value) {
 
 // 自由平移：按窗口宽度的比例左右看，能看到乐句之间的空拍。
 function pan(fraction) {
-  const [a,b] = viewport(), span = b-a, [min,max] = bounds();
+  const [a,b] = viewport(), span = b-a, min = 0, max = timelineEnd();
   const start = clamp(a + fraction*span, min, max-span);
   free = {a: start, b: start+span};
   draw();
@@ -850,7 +851,9 @@ function draw() {
   if (!buffers || !data) return;
   const t = currentTime();
   follow(t);
-  el('seek').value = t;
+  const slider = el('seek');
+  slider.value = t;
+  slider.style.setProperty('--played', 100*t/timelineEnd()+'%');
   el('position').textContent = t.toFixed(3) + ' 秒';
   for (const b of el('notes').children) {
     const i = Number(b.dataset.index);
@@ -889,8 +892,7 @@ function draw() {
   for (const i of visible()) {
     const n = data.notes[i], left = scale(n.start), length = scale(n.end)-left;
     if (left+length<0 || left>width) continue;
-    paint.fillStyle = i===selected ? '#244f63' : picked.has(i) ? '#6f9fb2'
-      : weak.has(i+1)&&!reviewed.has(i+1) ? '#e7c775' : '#d7e5e9';
+    paint.fillStyle = i===selected ? '#244f63' : picked.has(i) ? '#6f9fb2' : '#d7e5e9';
     paint.fillRect(left,L.bar,Math.max(2,length-1),L.barHeight);
     // 右边缘画一条浅色把手，提示这里可以拖动改时值。
     if (length > 9) {
@@ -919,14 +921,15 @@ function draw() {
   }
 }
 
-function edit(change) {
+function edit(change, success = '修改已暂存，可立即叠听 MIDI。') {
   const old = capture();
   try {
     change();
     validateNotes();
+    invalidateEditedPhrases(old);
     history.push(old);
     redoStack.length = 0;
-    message('修改已暂存，可立即叠听 MIDI。');
+    message(success);
   } catch (error) { restore(old); message(error.message); }
   renderControls();
 }
@@ -939,12 +942,17 @@ function changeGrid(next) {
     renderControls(false);
     return;
   }
-  const [a,b] = bounds(nextGrid.adjustment);
+  const [a,b] = overlapBounds(nextGrid.adjustment);
   if (b-a < .10) { message('微调后两轨没有可用的重叠段。'); renderControls(false); return; }
+  if (Object.keys(grid).every(key => grid[key] === nextGrid[key])) { renderControls(false); return; }
   const t = currentTime(), end = playback?.end;
   stop();
+  history.push(capture());
+  redoStack.length = 0;
   grid = nextGrid;
-  position = clamp(t,a,b);
+  confirmed.clear();
+  calibrated = false;
+  position = clamp(t, 0, timelineEnd());
   renderControls();
   if (end) play(position,end);
 }
@@ -960,63 +968,26 @@ function quantizePhrase() {
       const [start, stop] = times[j];
       const next = times[j+1]?.[0] ?? data.notes[i+1]?.start ?? data.duration;
       Object.assign(data.notes[i], {start,end:Math.min(Math.max(stop,round(start+step)),next)});
-      reviewed.add(i+1);
     }
   });
 }
 
-function tap() {
-  if (!session || !playback) return;
-  const t = snap(currentTime());
-  const prior = session.times.at(-1);
-  if (prior !== undefined && t <= prior+.009) {
-    message('两次打点落在同一拍格，请选更细的拍格或改用自由时间。');
-    return;
-  }
-  session.times.push(t);
-  if (session.first+session.times.length > ranges[row].at(-1)) {
-    finishTaps();
-  } else {
-    selected = session.first + session.times.length;
-    renderControls();
-    message('下一个起音：第 ' + (selected+1) + ' 音。');
-  }
-}
-
-function finishTaps() {
-  if (!session) return;
-  const {first,times} = session;
-  session = null;
-  stop();
-  if (!times.length) { message('尚未打点。'); renderControls(); return; }
-  edit(() => {
-    const previous = data.notes[first-1];
-    if (previous && previous.end > times[0]) previous.end = times[0];
-    times.forEach((start,j) => {
-      const i = first+j, n = data.notes[i], next = times[j+1] ?? data.notes[i+1]?.start ?? data.duration;
-      const duration = n.end-n.start;
-      const div = Number(el('snap').value);
-      const requested = div ? Math.max(snap(start+duration),start+60/grid.bpm/div) : start+duration;
-      Object.assign(n,{start,end:round(Math.min(next,requested))});
-      reviewed.add(i+1);
-    });
-  });
-}
-
-async function saveOrExport(path) {
+async function saveOrExport(path, overall) {
+  if (busy || drag) return;
   busy = true;
   stop();
   renderControls(false);
-  const edits = changes();
   const body = {revision, grid};
   if (structureDirty || baseline.notes.length !== data.notes.length) {
     body.notes = data.notes;
-    body.reviewed = [...reviewed];
   } else {
-    body.changes = edits;
+    body.changes = changes();
   }
-  if (pendingCalib !== null) body.calibrated = pendingCalib;
-  body.backupCount = Number(el('backupCount').value) || 20;
+  if (path === '/save') {
+    body.calibrated_phrases = [...confirmed];
+    if (overall !== undefined || !calibrated) body.calibrated = overall ?? false;
+    body.backupCount = Number(el('backupCount').value) || 20;
+  }
   try {
     const response = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Review-Key':token},
       body:JSON.stringify(body)});
@@ -1030,15 +1001,16 @@ async function saveOrExport(path) {
       setTimeout(() => URL.revokeObjectURL(url),10000);
       message('已下载标准节奏 MIDI，以成片音轨文件零点为基准。');
     } else {
-      revision = (await response.json()).revision;
-      edits.forEach(c => reviewed.add(c.note));
+      const result = await response.json();
+      revision = result.revision;
+      calibrated = result.calibrated;
+      confirmed = new Set(result.calibrated_phrases);
       structureDirty = false;
-      if (pendingCalib !== null) { data.calibrated = pendingCalib; pendingCalib = null; }
-      updateCalib();
       baseline = capture();
       savedGrid = {...grid};
       history = [];
-      message('校准已保存。重新生成视频即可应用。');
+      redoStack.length = 0;
+      message(overall === true ? '整曲已校准，melody.mid 已更新。' : '校时已保存。');
     }
   } catch (error) { message(error.message); } finally { busy = false; renderControls(false); }
 }
@@ -1046,8 +1018,7 @@ async function saveOrExport(path) {
 function bind() {
   el('play').onclick = () => {
     if (playback) { stop(); draw(); return; }
-    const [a,b] = bounds();
-    play(position >= b-.01 ? a : position);
+    play(position >= timelineEnd()-.01 ? 0 : position);
   };
   el('listen').onclick = () => {
     const ids = ranges[row];
@@ -1063,7 +1034,33 @@ function bind() {
       if (playback) play(currentTime(),playback.end);
     };
   }
-  el('seek').oninput = () => seek(Number(el('seek').value));
+  const slider = el('seek');
+  let scrub = null;
+  const seekAtPointer = event => {
+    const {left, width} = slider.getBoundingClientRect();
+    const radius = parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))/2;
+    seek((event.clientX-left-radius)/Math.max(1, width-2*radius)*timelineEnd(), false);
+  };
+  slider.onpointerdown = event => {
+    if (event.button !== 0 || slider.disabled || scrub) return;
+    event.preventDefault();
+    scrub = {id: event.pointerId, end: playback?.end};
+    slider.focus({preventScroll:true});
+    slider.setPointerCapture(event.pointerId);
+    seekAtPointer(event);
+  };
+  slider.onpointermove = event => {
+    if (scrub?.id === event.pointerId) seekAtPointer(event);
+  };
+  slider.oninput = () => seek(slider.valueAsNumber);
+  const finishScrub = event => {
+    if (scrub?.id !== event.pointerId) return;
+    if (event.type === 'pointerup') seekAtPointer(event);
+    const {end} = scrub;
+    scrub = null;
+    if (end && position < timelineEnd()-.01) play(position, Math.max(position+.02, end));
+  };
+  slider.onpointerup = slider.onpointercancel = slider.onlostpointercapture = finishScrub;
   // 缩放：横向改时间轴比例，纵向改波形和音符条的高度。
   el('zoomIn').onclick = () => setZoomX(zoomX*1.25);
   el('zoomOut').onclick = () => setZoomX(zoomX/1.25);
@@ -1087,7 +1084,7 @@ function bind() {
   canvas.addEventListener('dblclick', () => { setZoomX(1); setZoomY(1); });
   // 在音符条上按下：空白处松开是定位，音符上拖动是改位置（拖右侧边缘改时值），松手才落盘。
   canvas.addEventListener('pointerdown', event => {
-    if (session || busy) return;
+    if (busy) return;
     const rect = canvas.getBoundingClientRect();
     const L = layout();
     const x = event.clientX-rect.left, y = event.clientY-rect.top;
@@ -1107,6 +1104,7 @@ function bind() {
     if (event.shiftKey || event.ctrlKey || event.metaKey) {
       if (picked.has(i)) picked.delete(i); else picked.add(i);
       selected = i;
+      row = rowOf[i];
       draw(); renderControls();
       event.preventDefault();
       return;
@@ -1118,6 +1116,7 @@ function bind() {
             x0: event.clientX, a, b, width, start: n.start, end: n.end, moved: false,
             group: picked.size > 1 && picked.has(i) ? [...picked].sort((p,q)=>p-q) : null};
     selected = i;
+    row = rowOf[i];
     canvas.style.cursor = drag.mode === 'length' ? 'col-resize' : 'grabbing';
     syncFields();
     draw();
@@ -1197,6 +1196,7 @@ function bind() {
       if (hit.length) {
         hit.forEach(i => picked.add(i));
         selected = hit[0];
+        row = rowOf[selected];
       }
       draw(); renderControls();
       message(hit.length ? `框选 ${hit.length} 个音。` : '框选范围内没有音。');
@@ -1209,9 +1209,9 @@ function bind() {
       if (d.moved) {
         try {
           validateNotes();
+          invalidateEditedPhrases(d.before);
           history.push(d.before);
-          const ids = d.group ?? [d.i];
-          ids.forEach(k => reviewed.add(k+1));
+          redoStack.length = 0;
           message(d.group ? `已移动 ${d.group.length} 个音，可立即叠听 MIDI。`
                           : '已拖动第 ' + (d.i+1) + ' 音，可立即叠听 MIDI。');
         } catch (error) { restore(d.before); message(error.message); }
@@ -1227,11 +1227,6 @@ function bind() {
     }
     seek(t,false);
   });
-  el('phrase').onchange = () => choose(ranges[Number(el('phrase').value)][0]);
-  el('nextWeak').onclick = () => {
-    const pending = [...weak].filter(i=>!reviewed.has(i)).sort((a,b)=>a-b);
-    if (pending.length) choose((pending.find(i=>i>selected+1)??pending[0])-1);
-  };
   for (const id of ['bpm','phase','adjustment']) el(id).onchange = () => changeGrid({[id]:el(id).valueAsNumber});
   el('setPhase').onclick = () => changeGrid({phase:round(currentTime())});
   el('earlier').onclick = () => changeGrid({adjustment:round(grid.adjustment-.01)});
@@ -1239,18 +1234,11 @@ function bind() {
   el('resetOffset').onclick = () => changeGrid({adjustment:0});
   el('snap').onchange = () => draw();
   el('quantize').onclick = quantizePhrase;
-  el('setStart').onclick = () => { el('start').value = clamp(snap(currentTime()),0,data.duration); };
-  el('setEnd').onclick = () => { el('end').value = clamp(snap(currentTime()),0,data.duration); };
-  el('apply').onclick = () => edit(() => {
-    Object.assign(data.notes[selected],{start:round(el('start').valueAsNumber),end:round(el('end').valueAsNumber)});
-    reviewed.add(selected+1);
-  });
   el('applyBeats').onclick = () => edit(() => {
     const beat = 60/grid.bpm;
     const start = grid.phase + el('beatStart').valueAsNumber * beat;
     const end = start + el('beatLength').valueAsNumber * beat;
     Object.assign(data.notes[selected],{start:round(start),end:round(end)});
-    reviewed.add(selected+1);
   });
   for (const [id,dir] of [['shiftLeft',-1],['shiftRight',1]]) {
     el(id).onclick = () => edit(() => {
@@ -1260,11 +1248,17 @@ function bind() {
       const hi = (data.notes[selected+1]?.start ?? data.duration) - len;
       const start = nearestGridInside(n.start+delta,lo,hi);
       Object.assign(n,{start,end:round(start+len)});
-      reviewed.add(selected+1);
     });
   }
-  el('confirm').onclick = () => edit(()=>reviewed.add(selected+1));
-  el('confirmRow').onclick = () => edit(()=>ranges[row].forEach(i=>reviewed.add(i+1)));
+  el('confirmRow').onclick = () => {
+    if (busy || drag) return;
+    const phrase = data.notes[ranges[row][0]].phrase;
+    if (confirmed.has(phrase)) {
+      edit(() => { confirmed.delete(phrase); calibrated = false; }, `已取消第 ${row+1} 句确认。`);
+    } else {
+      edit(() => confirmed.add(phrase), `已确认第 ${row+1} 句。`);
+    }
+  };
   el('insertNote').onclick = insertNote;
   el('saveTemplate').onclick = saveTemplate;
   el('applyTemplate').onclick = applyTemplate;
@@ -1273,19 +1267,13 @@ function bind() {
     if (autoSaveTimer) clearInterval(autoSaveTimer);
     const minutes = Number(el('autoSave').value) || 0;
     if (minutes > 0) autoSaveTimer = setInterval(() => {
-      if (!busy && !session && dirty()) saveOrExport('/save');
+      if (!busy && dirty()) saveOrExport('/save');
     }, minutes * 60000);
   };
   el('autoSave').onchange = scheduleAutoSave;
   scheduleAutoSave();
-  el('calibOn').onclick = () => {
-    data.calibrated = true; updateCalib();
-    pendingCalib = true; saveOrExport('/save');
-  };
-  el('calibOff').onclick = () => {
-    data.calibrated = false; updateCalib();
-    pendingCalib = false; saveOrExport('/save');
-  };
+  el('calibOn').onclick = () => saveOrExport('/save', true);
+  el('calibOff').onclick = () => saveOrExport('/save', false);
   updateCalib();
   el('deleteSel').onclick = deletePicked;
   el('duplicateSel').onclick = duplicatePicked;
@@ -1305,21 +1293,10 @@ function bind() {
   el('pitchUp').onclick = () => transpose(1);
   el('octDown').onclick = () => transpose(-12);
   el('octUp').onclick = () => transpose(12);
-  el('arm').onclick = () => {
-    session = {first:selected,times:[]};
-    const end = Math.max(currentTime()+1,data.notes[ranges[row].at(-1)].end+2);
-    play(currentTime(),end);
-    renderControls();
-    message('听到第 ' + (selected+1) + ' 音时按 T。');
-  };
-  el('tap').onclick = tap;
-  el('finish').onclick = finishTaps;
-  el('cancel').onclick = () => { session=null; stop(); renderControls(); message('已取消打点。'); };
   document.addEventListener('keydown',event=>{
-    if (session && event.code==='KeyT' && !event.repeat) { event.preventDefault(); tap(); return; }
     const typing = event.target instanceof Element && event.target.matches('input, select, textarea');
     if (typing) return;
-    if (session || busy) return;
+    if (busy) return;
     if (event.code === 'Delete' || event.code === 'Backspace') {
       event.preventDefault(); deletePicked();
     } else if ((event.ctrlKey || event.metaKey) && event.code === 'KeyC') {
@@ -1331,6 +1308,7 @@ function bind() {
     } else if (event.code === 'Escape') {
       picked.clear(); draw(); renderControls();
     } else if (event.code === 'Space') {
+      if (event.target instanceof Element && event.target.matches('button')) return;
       event.preventDefault();
       el('play').onclick();
     }
@@ -1339,7 +1317,7 @@ function bind() {
   el('midi').onclick = () => saveOrExport('/midi');
   new ResizeObserver(draw).observe(canvas);
   addEventListener('beforeunload', event => {
-    if (session || dirty()) { event.preventDefault(); event.returnValue = ''; }
+    if (dirty()) { event.preventDefault(); event.returnValue = ''; }
   });
 }
 
@@ -1354,32 +1332,26 @@ async function main() {
   ({project:data,token,revision,alignment,origin} = info);
   grid = info.grid;
   savedGrid = {...grid};
-  weak = new Set(data.review_notes || []);
-  reviewed = new Set(data.manually_reviewed || []);
+  calibrated = data.calibrated;
+  confirmed = new Set(data.calibrated_phrases);
   baseline = capture();
-  for (const [i,n] of data.notes.entries()) {
-    if (!i || data.notes[i-1].phrase !== n.phrase) ranges.push([]);
-    ranges.at(-1).push(i);
-  }
-  for (const [i,items] of ranges.entries()) {
-    el('phrase').add(new Option('第 '+(i+1)+' 句 · '+data.notes[items[0]].start.toFixed(2)+' 秒', i));
-    for (const index of items) rowOf[index] = i;
-  }
+  rebuildRanges();
   context = new AudioContext();
   setupMixer(info.mixer || {});
   const [backing,original] = await Promise.all([loadAudio('/soundtrack'),
     alignment==='single' ? Promise.resolve(null) : loadAudio('/original')]);
   buffers = {backing,original};
-  const [min,max] = bounds();
+  const [min,max] = overlapBounds();
   if (max-min < .10) {
     grid.adjustment = 0;
-    if (bounds()[1] - bounds()[0] < .10) throw Error('自动对齐后没有可试听的重叠段，请核对原曲和伴奏。');
+    if (overlapBounds()[1] - overlapBounds()[0] < .10) throw Error('自动对齐后没有可试听的重叠段，请核对原曲和伴奏。');
     message('已暂时恢复自动对齐。上次保存的微调超出试听重叠范围。');
   }
   el('track').value = 'original';
   el('track').querySelector('[value="backing"]').disabled = !original;
   el('trackAlignment').hidden = !original;
   el('meta').textContent = (data.original || data.backing).split(/[\\/]/).pop() + ' · 时间显示为成片音轨秒数';
+  el('seek').max = timelineEnd();
   el('workspace').disabled = false;
   bind();
   choose(0);

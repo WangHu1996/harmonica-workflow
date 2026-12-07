@@ -6,7 +6,7 @@ import wave
 import mido
 import numpy as np
 
-from alignment import RATE, audio_features, mapping, transpose
+from alignment import RATE, audio_features, mapping, pitch_shift, transpose
 from pitch_only import decode
 
 PPQ = 960
@@ -67,21 +67,11 @@ def audio_for_review(data, original, backing):
     delta = data.get("common_offset_seconds")
     if delta is not None:
         return soundtrack, raw, float(delta), "offset"
-    # 旧工程未保存 DTW 路径时，用旧时间表的原曲/伴奏对应点作为局部锚点。
-    # 人工改过的音已不代表音轨映射，因此跳过这些点。
-    edited = set(data.get("manually_reviewed", []))
-    anchors = []
-    for idx, note in enumerate(data["notes"], 1):
-        if idx in edited or "original_start" not in note:
-            continue
-        source, target = note["original_start"], note["start"]
-        if not (.08 < source < len(raw)/RATE-.08 and .08 < target < len(soundtrack)/RATE-.08):
-            continue
-        if not anchors or (source >= anchors[-1][0]+4 and target >= anchors[-1][1]+1):
-            anchors.append((source, target))
+    # 没有缓存的对齐结果时，直接从两条音轨重新对齐。
     source, _ = audio_features(original)
     target, _ = audio_features(backing)
-    relation = mapping(transpose(source, data.get("backing_shift", 0)), target, anchors)
+    shift = pitch_shift("auto", source, target)
+    relation = mapping(transpose(source, shift), target)
     origin, aligned = _warp(raw, *relation)
     return soundtrack, aligned, origin, "warp"
 
@@ -193,6 +183,10 @@ def standard_midi(data, bpm, phase):
     return dict(origin=origin, beat_index=subbeats, events=events)
 
 
+def project_midi_bytes(data):
+    return midi_bytes(data, 60 / data.get("beat_seconds", .5), data.get("beat_phase", 0.))
+
+
 def midi_bytes(data, bpm, phase):
     """保留音轨零点。第一格前如有少量留白，以短速度段接到正常拍网格。"""
     plan = standard_midi(data, bpm, phase)
@@ -204,7 +198,6 @@ def midi_bytes(data, bpm, phase):
     first_tick = plan["lead_beats"]*PPQ if exact and lead else (PPQ - beat_index*step_ticks if lead else 0)
     midi = mido.MidiFile(ticks_per_beat=PPQ)
     clock = midi.add_track("Tempo")
-    markers = []
     if exact:
         clock.append(mido.MetaMessage("time_signature", numerator=max(1, round(float(data.get("meter", 4)))),
                                       denominator=4))
@@ -212,17 +205,9 @@ def midi_bytes(data, bpm, phase):
         clock.append(mido.MetaMessage("set_tempo", tempo=max(1, round(lead*1e6*PPQ/first_tick))))
     clock.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=first_tick))
     if exact:
-        markers.append((first_tick, "Bar 1"))
-        meter = max(1, round(float(data.get("meter", 4))))
-        for name, bar in data.get("rhythm_marks", []):
-            markers.append((first_tick + (bar-1)*meter*PPQ, f"Bar {bar} {name}"))
+        clock.append(mido.MetaMessage("marker", text="Bar 1"))
     else:
-        markers.append((first_tick + beat_index*step_ticks, "First full beat"))
-    markers.sort()
-    last = first_tick
-    for tick, text in markers:
-        clock.append(mido.MetaMessage("marker", text=text, time=tick-last))
-        last = tick
+        clock.append(mido.MetaMessage("marker", text="First full beat", time=beat_index*step_ticks))
     part = midi.add_track("Harmonica")
     part.append(mido.Message("program_change", program=22))
     last = 0

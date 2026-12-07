@@ -8,9 +8,10 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from project import compact_note, compact_project, notes_by_phrase
 from review_audio import audio_for_review, midi_bytes, playback_grid, standard_midi, wav_bytes
 from subtitles import make_ass
-from workflow import project_lock, write_json
+from workflow import project_lock, save_calibrated_project, write_json
 
 
 MIXER_TRACKS = ("original", "backing", "midi", "click")
@@ -40,8 +41,6 @@ def backup_project(doc, keep=20):
 def apply_edits(data, changes):
     if not isinstance(changes, list) or len(changes) > len(data["notes"]):
         raise ValueError("无效的音符修改数量")
-    pending = set(data.get("review_notes", []))
-    reviewed = set(data.get("manually_reviewed", []))
     seen = set()
     for c in changes:
         idx = c["note"]
@@ -52,14 +51,19 @@ def apply_edits(data, changes):
         if not all(type(t) in (float, int) and math.isfinite(t) for t in (start, end)):
             raise ValueError("起止时间必须为有限数值")
         n = data["notes"][idx-1]
-        n.update(start=round(start, 4), end=round(end, 4))
+        start, end = round(start, 4), round(end, 4)
+        if (start, end) == (n["start"], n["end"]):
+            continue
+        n.update(start=start, end=end)
         # 有谱面拍位的工程同步更新拍数，导出 MIDI 时仍按谱面网格表述人工改动后的时值。
         zero, beat = data.get("rhythm_zero"), data.get("beat_seconds")
         if zero is not None and beat:
             n["beat_start"] = round((start-zero)/beat, 6)
             n["beats"] = round((end-start)/beat, 6)
-        reviewed.add(idx)
-        pending.discard(idx)
+    validate_notes(data)
+
+
+def validate_notes(data):
     # 先检查相邻音符和音轨边界，再调用实际字幕生成器检查百分秒舍入后的重叠和零时长。
     prior = 0.
     for idx, n in enumerate(data["notes"], 1):
@@ -67,17 +71,15 @@ def apply_edits(data, changes):
             raise ValueError(f"第 {idx} 个音与相邻音重叠或超出音频范围")
         prior = n["end"]
     make_ass(data, max(2.4, 3*data.get("beat_seconds", .5)), 160)
-    data["review_notes"] = sorted(pending)
-    data["review_phrases"] = sorted({data["notes"][i-1]["phrase"] for i in pending})
-    # 已核对的音退出待听集合，并单独记录编号，供下次生成时保护人工校时。
-    data["manually_reviewed"] = sorted(reviewed)
 
 
-def apply_structure(data, notes, reviewed):
+def apply_structure(data, notes):
     """整表替换：校时页增删音符后，按浏览器给出的完整音符列表重写工程。"""
     if not isinstance(notes, list) or not 1 <= len(notes) <= 4000:
         raise ValueError("无效的音符列表")
     keep = []
+    phrases = set()
+    previous = {(n["start"], n["end"]): n for n in data["notes"]}
     zero, beat = data.get("rhythm_zero"), data.get("beat_seconds")
     for i, n in enumerate(notes, 1):
         if not isinstance(n, dict):
@@ -91,24 +93,21 @@ def apply_structure(data, notes, reviewed):
         pitch = n.get("pitch")
         if type(pitch) is not int or not 0 <= pitch <= 127:
             raise ValueError(f"第 {i} 个音的音高无效")
-        item = dict(n)
+        item = compact_note(n)
         item.update(start=round(start, 4), end=round(end, 4), label=label, pitch=pitch)
         item["phrase"] = item.get("phrase") if type(item.get("phrase")) is int else 1
+        phrase = item["phrase"]
+        if not keep or keep[-1]["phrase"] != phrase:
+            if phrase in phrases:
+                raise ValueError("同一乐句的音符必须连续。")
+            phrases.add(phrase)
         if zero is not None and beat:
-            item["beat_start"] = round((start-zero)/beat, 6)
-            item["beats"] = round((end-start)/beat, 6)
+            old = previous.get((item["start"], item["end"]), {})
+            item["beat_start"] = old.get("beat_start", round((item["start"]-zero)/beat, 6))
+            item["beats"] = old.get("beats", round((item["end"]-item["start"])/beat, 6))
         keep.append(item)
-    prior = 0.
-    for idx, n in enumerate(keep, 1):
-        if not prior <= n["start"] < n["end"] <= data["duration"]:
-            raise ValueError(f"第 {idx} 个音与相邻音重叠或超出音频范围")
-        prior = n["end"]
     data["notes"] = keep
-    valid = {i for i in reviewed if type(i) is int and 1 <= i <= len(keep)}
-    data["manually_reviewed"] = sorted(valid)
-    data["review_notes"] = [i for i in data.get("review_notes", []) if i <= len(keep)]
-    data["review_phrases"] = sorted({keep[i-1]["phrase"] for i in data["review_notes"]})
-    make_ass(data, max(2.4, 3*data.get("beat_seconds", .5)), 160)
+    validate_notes(data)
 
 
 def apply_grid(data, grid):
@@ -117,7 +116,30 @@ def apply_grid(data, grid):
         raise ValueError("BPM、拍点和音轨微调必须是有限数值。")
     if not 20 <= bpm <= 400 or not 0 <= phase <= data["duration"] or abs(adjustment) > data["duration"]:
         raise ValueError("检查 BPM（20–400）、参考拍和音轨微调范围。")
-    data.update(beat_seconds=60/bpm, beat_phase=phase, review_sync_seconds=adjustment)
+    beat = data.get("beat_seconds", .5)
+    data.update(beat_seconds=beat if bpm == 60/beat else 60/bpm,
+                beat_phase=phase, review_sync_seconds=adjustment)
+
+
+def apply_calibration(data, request, previous_notes, grid_changed):
+    previous, current = notes_by_phrase(previous_notes), notes_by_phrase(data["notes"])
+    changed = set(previous) | set(current)
+    if not grid_changed:
+        changed = {phrase for phrase in changed if previous.get(phrase) != current.get(phrase)}
+    confirmed = request.get("calibrated_phrases", sorted(set(data["calibrated_phrases"]) - changed))
+    if not isinstance(confirmed, list) or any(type(p) is not int or p not in current for p in confirmed):
+        raise ValueError("确认列表中含有无效的乐句。")
+    confirmed = set(confirmed)
+    ready = bool(current) and confirmed == current.keys()
+    edited = bool(changed) or grid_changed
+    overall = request.get("calibrated", data["calibrated"] and ready and not edited)
+    if type(overall) is not bool:
+        raise ValueError("整曲校准状态无效。")
+    if overall and not ready:
+        raise ValueError("请先确认所有乐句，再确认整曲已校准。")
+    data.update(calibrated_phrases=sorted(confirmed), calibrated=overall)
+    if edited:
+        data["timing_edited"] = True
 
 
 def serve(project, no_browser, original_override=None):
@@ -136,6 +158,12 @@ def serve(project, no_browser, original_override=None):
     if reference is not None:
         audio["/original"] = wav_bytes(reference)
     mixer_settings = doc.with_name("review-mixer.json")
+
+    def project_grid(data):
+        grid = dict(initial_grid, adjustment=data.get("review_sync_seconds", 0.))
+        if "beat_phase" in data:
+            grid.update(phase=data["beat_phase"], bpm=60/data["beat_seconds"])
+        return grid
 
     def read_mixer():
         try:
@@ -174,11 +202,8 @@ def serve(project, no_browser, original_override=None):
                 return self.reply(200, "audio/wav", audio[self.path])
             if self.path == "/project":
                 raw = doc.read_bytes()
-                project_data = json.loads(raw.decode("utf-8-sig"))
-                grid = dict(initial_grid, adjustment=project_data.get("review_sync_seconds", 0.))
-                if "beat_phase" in project_data:
-                    grid.update(phase=project_data["beat_phase"], bpm=60/project_data["beat_seconds"])
-                return self.send_json(200, dict(project=project_data, grid=grid, origin=origin, alignment=kind,
+                project_data = compact_project(json.loads(raw.decode("utf-8-sig")))
+                return self.send_json(200, dict(project=project_data, grid=project_grid(project_data), origin=origin, alignment=kind,
                                       mixer=read_mixer(),
                                       revision=hashlib.sha256(raw).hexdigest(), token=token))
             self.send_error(404)
@@ -203,12 +228,12 @@ def serve(project, no_browser, original_override=None):
                     raw = doc.read_bytes()
                     if req["revision"] != hashlib.sha256(raw).hexdigest():
                         return self.send_json(409, {"error": "另一处已修改时间表，请刷新后重试。"})
-                    data = json.loads(raw.decode("utf-8-sig"))
+                    data = compact_project(json.loads(raw.decode("utf-8-sig")))
+                    grid_changed = req["grid"] != project_grid(data)
                     apply_grid(data, req["grid"])
-                    if "calibrated" in req:
-                        data["calibrated"] = bool(req["calibrated"])
+                    previous_notes = [n.copy() for n in data["notes"]]
                     if isinstance(req.get("notes"), list):
-                        apply_structure(data, req["notes"], req.get("reviewed") or [])
+                        apply_structure(data, req["notes"])
                     else:
                         apply_edits(data, req["changes"])
                     if self.path == "/midi-preview":
@@ -216,12 +241,17 @@ def serve(project, no_browser, original_override=None):
                     if self.path == "/midi":
                         payload = midi_bytes(data, req["grid"]["bpm"], req["grid"]["phase"])
                         return self.reply(200, "audio/midi", payload, "harmonica.mid")
+                    apply_calibration(data, req, previous_notes, grid_changed)
                     if original_override:
                         data["original"] = str(original)
                     backup_project(doc, int(req.get("backupCount") or 20))
-                    write_json(doc, data)
+                    if req.get("calibrated") is True:
+                        save_calibrated_project(doc, data)
+                    else:
+                        write_json(doc, data)
                     revision = hashlib.sha256(doc.read_bytes()).hexdigest()
-                self.send_json(200, {"revision": revision})
+                self.send_json(200, dict(revision=revision, calibrated=data["calibrated"],
+                                         calibrated_phrases=data["calibrated_phrases"]))
             except (ValueError, KeyError, TypeError, OSError, IndexError) as exc:
                 self.send_json(400, {"error": str(exc)})
 
