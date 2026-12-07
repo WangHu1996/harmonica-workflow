@@ -12,6 +12,13 @@ from pitch_only import decode
 PPQ = 960
 LISTEN_RATE = RATE
 MIDI_SUBDIVISION = 8
+DEFAULT_MIDI_PROGRAM = 22
+# (General MIDI 编号, 音色名称, 试听采样是否循环延音)
+MIDI_TONES = (
+    (22, "口琴", True), (0, "三角钢琴", False), (21, "手风琴", True),
+    (24, "古典吉他", False), (40, "小提琴", True), (65, "中音萨克斯", True),
+    (71, "单簧管", True), (73, "长笛", True),
+)
 # 单位是每拍八格。含常见附点，较长的音保留整拍或附点的标准写法。
 MIDI_LENGTHS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
 
@@ -209,7 +216,7 @@ def midi_bytes(data, bpm, phase):
     else:
         clock.append(mido.MetaMessage("marker", text="First full beat", time=beat_index*step_ticks))
     part = midi.add_track("Harmonica")
-    part.append(mido.Message("program_change", program=22))
+    part.append(mido.Message("program_change", program=data.get("midi_program", DEFAULT_MIDI_PROGRAM)))
     last = 0
     for note in plan["events"]:
         if exact:

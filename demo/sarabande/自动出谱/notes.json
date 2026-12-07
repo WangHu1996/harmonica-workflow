@@ -1,0 +1,215 @@
+{
+  "duration": 9.51,
+  "beat_seconds": 0.3574,
+  "source_shift": 0,
+  "calibrated": false,
+  "calibrated_phrases": [],
+  "notes": [
+    {
+      "pitch": 69,
+      "label": "6",
+      "phrase": 1,
+      "start": 0.6394,
+      "end": 0.9968,
+      "beat_start": 1.75,
+      "beats": 1.0
+    },
+    {
+      "pitch": 71,
+      "label": "7",
+      "phrase": 1,
+      "start": 1.0415,
+      "end": 1.3989,
+      "beat_start": 2.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 72,
+      "label": "[1]",
+      "phrase": 1,
+      "start": 1.3989,
+      "end": 1.7563,
+      "beat_start": 3.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 76,
+      "label": "[3]",
+      "phrase": 1,
+      "start": 1.801,
+      "end": 2.069,
+      "beat_start": 5.0,
+      "beats": 0.75
+    },
+    {
+      "pitch": 68,
+      "label": "#5",
+      "phrase": 1,
+      "start": 2.1137,
+      "end": 2.4711,
+      "beat_start": 5.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 69,
+      "label": "6",
+      "phrase": 1,
+      "start": 2.5605,
+      "end": 2.9179,
+      "beat_start": 7.125,
+      "beats": 1.0
+    },
+    {
+      "pitch": 65,
+      "label": "4",
+      "phrase": 1,
+      "start": 2.9179,
+      "end": 3.9901,
+      "beat_start": 8.125,
+      "beats": 3.0
+    },
+    {
+      "pitch": 64,
+      "label": "3",
+      "phrase": 1,
+      "start": 4.3028,
+      "end": 4.6602,
+      "beat_start": 12.0,
+      "beats": 1.0
+    },
+    {
+      "pitch": 66,
+      "label": "#4",
+      "phrase": 1,
+      "start": 4.7049,
+      "end": 5.0623,
+      "beat_start": 13.125,
+      "beats": 1.0
+    },
+    {
+      "pitch": 68,
+      "label": "#5",
+      "phrase": 2,
+      "start": 5.0623,
+      "end": 5.4197,
+      "beat_start": 14.125,
+      "beats": 1.0
+    },
+    {
+      "pitch": 69,
+      "label": "6",
+      "phrase": 2,
+      "start": 5.4197,
+      "end": 5.7771,
+      "beat_start": 15.125,
+      "beats": 1.0
+    },
+    {
+      "pitch": 71,
+      "label": "7",
+      "phrase": 2,
+      "start": 5.7771,
+      "end": 6.0451,
+      "beat_start": 16.125,
+      "beats": 0.75
+    },
+    {
+      "pitch": 74,
+      "label": "[2]",
+      "phrase": 2,
+      "start": 6.0898,
+      "end": 6.4472,
+      "beat_start": 17.0,
+      "beats": 1.0
+    },
+    {
+      "pitch": 77,
+      "label": "[4]",
+      "phrase": 2,
+      "start": 6.4472,
+      "end": 6.7152,
+      "beat_start": 18.0,
+      "beats": 0.75
+    },
+    {
+      "pitch": 76,
+      "label": "[3]",
+      "phrase": 2,
+      "start": 6.7599,
+      "end": 7.1173,
+      "beat_start": 18.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 74,
+      "label": "[2]",
+      "phrase": 2,
+      "start": 7.1173,
+      "end": 7.4747,
+      "beat_start": 19.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 71,
+      "label": "7",
+      "phrase": 2,
+      "start": 7.4747,
+      "end": 7.8321,
+      "beat_start": 20.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 72,
+      "label": "[1]",
+      "phrase": 2,
+      "start": 7.8321,
+      "end": 8.1895,
+      "beat_start": 21.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 69,
+      "label": "6",
+      "phrase": 2,
+      "start": 8.1895,
+      "end": 8.5469,
+      "beat_start": 22.875,
+      "beats": 1.0
+    },
+    {
+      "pitch": 71,
+      "label": "7",
+      "phrase": 2,
+      "start": 8.5916,
+      "end": 9.3064,
+      "beat_start": 24.0,
+      "beats": 2.0
+    }
+  ],
+  "beat_phase": 0.013989,
+  "rhythm_zero": 0.014,
+  "meter": 4.0,
+  "common_offset_seconds": 0.0,
+  "auto_inputs": {
+    "files": [
+      "4d40262ea9024e32a6b43c6c065c831907890110e0043947f332b1e63d14dacf",
+      "b50048216bd5d122ebe465c6cf9b5d08547debed4797b17ca58ad15d1a26bc47",
+      "b50048216bd5d122ebe465c6cf9b5d08547debed4797b17ca58ad15d1a26bc47",
+      null
+    ],
+    "bpm": null,
+    "source_shift": null
+  },
+  "layout": {
+    "placement": "center",
+    "font_size": 60,
+    "y": 873,
+    "row_gap": 103,
+    "accidental_scale": 0.65,
+    "badge": true
+  },
+  "title": "sarabande",
+  "intro_seconds": 0.43,
+  "backing": "..\\original.flac",
+  "original": "..\\original.flac"
+}

@@ -11,7 +11,7 @@ PROJECT_FIELDS = frozenset({
     "notes", "original", "backing", "background", "title", "duration", "intro_seconds", "layout",
     "source_shift", "auto_inputs", "beat_seconds", "beat_phase", "rhythm_zero", "meter",
     "common_offset_seconds", "original_to_backing_map", "review_sync_seconds",
-    "calibrated", "calibrated_phrases", "timing_edited",
+    "calibrated", "calibrated_phrases", "timing_edited", "midi_program",
 })
 NOTE_FIELDS = frozenset({"pitch", "label", "phrase", "start", "end", "beat_start", "beats", "backing_pitch"})
 LAYOUT_FIELDS = frozenset({"placement", "font_size", "x", "y", "row_gap", "accidental_scale", "badge"})

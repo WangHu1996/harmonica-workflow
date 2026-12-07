@@ -6,7 +6,7 @@ const paint = canvas.getContext('2d');
 const round = t => Math.round(t * 10000) / 10000;
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const message = text => { el('status').textContent = text; };
-const waveformSize = 172;
+const PITCH_NAMES = ['C','C♯','D','E♭','E','F','F♯','G','G♯','A','B♭','B'];
 
 let data, token, revision, alignment, origin, buffers, context, grid, savedGrid;
 let ranges = [], row = 0, selected = 0, confirmed, calibrated, baseline, history = [], rowOf = [];
@@ -17,11 +17,14 @@ let marquee = null;
 let position = 0, playback = null, busy = false;
 let playRequest = 0;
 let midiCache = null;
+let midiProgram;
+const midiTones = new Map(), midiSamples = new Map();
 let structureVersion = 0;
 let redoStack = [];
 let autoSaveTimer = null;
 let drag = null;
 let zoomX = 1, zoomY = 1;
+let pitchView = false;
 // 自由视图：平移后固定一个时间窗，不再跟着当前乐句；选句或「回到本句」时清空。
 let free = null;
 const mixer = {};
@@ -131,7 +134,7 @@ function updateCalib() {
 function showMidiLength() {
   const note = data.notes[selected], normalized = midiCache?.events?.[selected];
   el('current').textContent = '第 ' + (selected+1) + ' 音 · ' + note.start.toFixed(3) + '–' +
-    note.end.toFixed(3) + ' 秒 · MIDI 时值 ' + (normalized ? normalized.beats + ' 拍' : '…');
+    note.end.toFixed(3) + ' 秒 · MIDI 时值 ' + (normalized ? normalized.beats + ' 拍' : '…') + pitchDetails(note);
 }
 
 function timelineEnd() {
@@ -184,16 +187,39 @@ function fitLength(seconds, space) {
   return value*beat;
 }
 
-function timeToX(time, a, b, width) {
-  return (time-a)*width/Math.max(1e-9, b-a);
+function midiPitch(note) {
+  return note.backing_pitch ?? note.pitch;
 }
 
-function hitNote(x, width) {
-  const [a,b] = viewport();
+function pitchName(pitch) {
+  return PITCH_NAMES[pitch % 12] + (Math.floor(pitch / 12) - 1);
+}
+
+function pitchDetails(note) {
+  const pitch = midiPitch(note);
+  return pitchView ? ` · ${pitchName(pitch)}（MIDI ${pitch}）` : '';
+}
+
+function timeToX(time, view) {
+  return view.gutter + (time-view.start)*view.width/(view.end-view.start);
+}
+
+function xToTime(x, view) {
+  return view.start + (x-view.gutter)*(view.end-view.start)/view.width;
+}
+
+function noteTop(note, view) {
+  return view.lanes ? view.bar + (view.lanes.high - midiPitch(note))*view.lanes.step + 1 : view.bar;
+}
+
+function hitNote(x, y, view) {
+  if (x < view.gutter || y < view.bar || y > view.noteBottom) return -1;
   let exact = -1, near = -1, best = 6;
-  for (const i of visible()) {
+  for (const i of view.indices) {
     const n = data.notes[i];
-    const x0 = timeToX(n.start,a,b,width), x1 = timeToX(n.end,a,b,width);
+    const top = noteTop(n, view);
+    if (view.lanes && (y < top-1 || y >= top+view.barHeight+1)) continue;
+    const x0 = timeToX(n.start, view), x1 = timeToX(n.end, view);
     if (x >= x0 && x <= x1) {
       // 相邻两音共享边界时取左边那个，这样拖右边缘改的是前一个音的时值。
       if (exact < 0) exact = i;
@@ -206,9 +232,10 @@ function hitNote(x, width) {
 }
 
 // 音符条右边缘的拖动感应区：窄音块也留 2 像素，宽音块最多 7 像素。
-function edgeZone(n, a, b, width) {
-  const span = timeToX(n.end,a,b,width)-timeToX(n.start,a,b,width);
-  return Math.min(7, Math.max(2, span*.3));
+function onNoteEdge(note, x, view) {
+  const right = timeToX(note.end, view);
+  const span = right - timeToX(note.start, view);
+  return Math.abs(x-right) < Math.min(7, Math.max(2, span*.3));
 }
 
 // 拖动过程中同步下面的时值输入、当前音信息和选中高亮，不重建整行按钮。
@@ -218,7 +245,7 @@ function syncFields() {
   el('beatStart').value = round((n.start-grid.phase)/beat);
   el('beatLength').value = round((n.end-n.start)/beat);
   el('current').textContent = '第 ' + (selected+1) + ' 音 · ' + n.start.toFixed(3) + '–' +
-    n.end.toFixed(3) + ' 秒 · ' + ((n.end-n.start)/beat).toFixed(3) + ' 拍';
+    n.end.toFixed(3) + ' 秒 · ' + ((n.end-n.start)/beat).toFixed(3) + ' 拍' + pitchDetails(n);
   for (const b of el('notes').children) {
     b.setAttribute('aria-pressed', String(Number(b.dataset.index) === selected));
   }
@@ -236,7 +263,7 @@ function validateNotes() {
 }
 
 function capture() {
-  return { times: data.notes.map(n => [n.start, n.end]), confirmed: [...confirmed], calibrated, grid: {...grid},
+  return { times: data.notes.map(n => [n.start, n.end]), confirmed: [...confirmed], calibrated, midiProgram, grid: {...grid},
            picked: [...picked], notes: JSON.parse(JSON.stringify(data.notes)), changed: structureDirty };
 }
 
@@ -244,6 +271,7 @@ function restore(snapshot) {
   data.notes = JSON.parse(JSON.stringify(snapshot.notes));
   confirmed = new Set(snapshot.confirmed);
   calibrated = snapshot.calibrated;
+  midiProgram = snapshot.midiProgram;
   grid = {...snapshot.grid};
   position = clamp(position, 0, timelineEnd());
   picked = new Set(snapshot.picked || []);
@@ -362,21 +390,29 @@ function relabel(pitch) {
          ']'.repeat(high) + ')'.repeat(low);
 }
 
-// 升降半音或八度：作用于选中的音（没选就当前音）。
+function setNotePitch(note, original, semitones) {
+  const pitch = original.pitch + semitones;
+  note.label = semitones ? relabel(pitch) : original.label;
+  if (original.backing_pitch !== undefined) note.backing_pitch = original.backing_pitch + semitones;
+  note.pitch = pitch;
+}
+
+// 保持谱面音高和 MIDI 音高之间的移调，并同时限制在 MIDI 的有效范围。
+function transposeLimits(note) {
+  const midi = midiPitch(note);
+  return [-Math.min(note.pitch, midi), 127 - Math.max(note.pitch, midi)];
+}
+
 function transpose(semitones) {
-  if (busy) return;
+  if (busy || drag) return;
   const ids = pickedIndices();
   if (!ids.length) return;
   edit(() => {
     for (const i of ids) {
       const note = data.notes[i];
-      const pitch = clamp(note.pitch + semitones, 0, 127);
-      if (pitch === note.pitch) continue;
-      if (note.backing_pitch !== undefined) {
-        note.backing_pitch = clamp(note.backing_pitch + pitch - note.pitch, 0, 127);
-      }
-      note.pitch = pitch;
-      note.label = relabel(pitch);
+      const delta = clamp(semitones, ...transposeLimits(note));
+      if (!delta) continue;
+      setNotePitch(note, note, delta);
       structureDirty = true;
     }
   });
@@ -386,51 +422,64 @@ function transpose(semitones) {
 // 节奏模板：存相对拍位与时值，套用时保留目标句的音高。
 const TEMPLATE_KEY = 'harmonicaTemplates';
 function loadTemplates() {
-  try { return JSON.parse(localStorage.getItem(TEMPLATE_KEY) || '[]'); } catch (e) { return []; }
+  try {
+    const list = JSON.parse(localStorage.getItem(TEMPLATE_KEY));
+    return Array.isArray(list) ? list : [];
+  } catch (_) { return []; }
 }
 function saveTemplates(list) {
-  localStorage.setItem(TEMPLATE_KEY, JSON.stringify(list));
-}
-function renderTemplates() {
-  const select = el('templates'), list = loadTemplates();
-  select.innerHTML = '';
-  list.forEach((tpl, index) => {
-    const option = document.createElement('option');
-    option.value = String(index);
-    option.textContent = tpl.name;
-    select.appendChild(option);
-  });
-  if (!list.length) {
-    const option = document.createElement('option');
-    option.textContent = '（还没有模板）';
-    select.appendChild(option);
+  try {
+    localStorage.setItem(TEMPLATE_KEY, JSON.stringify(list));
+    return true;
+  } catch (_) {
+    message('无法更新节奏模板，请检查浏览器存储设置。');
+    return false;
   }
 }
-function phraseNotes(phrase) {
-  return data.notes.filter(n => n.phrase === phrase).sort((a, b) => a.start - b.start);
+function updateTemplateControls() {
+  const unavailable = busy || el('templates').value === '';
+  el('templates').disabled = unavailable;
+  el('applyTemplate').disabled = unavailable;
+  el('deleteTemplate').disabled = unavailable;
+  el('saveTemplate').disabled = busy;
 }
+
+function renderTemplates(list, selectedIndex = 0) {
+  const select = el('templates');
+  const options = list.map((tpl, index) => new Option(tpl.name, String(index)));
+  select.replaceChildren(...(options.length ? options : [new Option('（还没有模板）', '')]));
+  select.selectedIndex = Math.min(selectedIndex, select.options.length - 1);
+  updateTemplateControls();
+}
+
 function saveTemplate() {
-  if (busy || !data.notes.length) return;
-  const phrase = data.notes[selected]?.phrase ?? 1;
-  const notes = phraseNotes(phrase);
-  if (!notes.length) return;
+  if (busy || drag) return;
+  const notes = ranges[row].map(i => data.notes[i]);
   const beat = 60 / grid.bpm, base = notes[0].start;
   const rhythm = notes.map(n => ({o: round((n.start - base) / beat), b: round((n.end - n.start) / beat)}));
   const list = loadTemplates();
-  list.push({name: `第 ${phrase} 句（${notes.length} 音）`, notes: rhythm});
-  saveTemplates(list);
-  renderTemplates();
-  el('templates').value = String(list.length - 1);
-  message(`已把第 ${phrase} 句的节奏存为模板。`);
+  list.push({name: `第 ${row+1} 句（${notes.length} 音）`, notes: rhythm});
+  if (!saveTemplates(list)) return;
+  renderTemplates(list, list.length - 1);
+  message(`已把第 ${row+1} 句的节奏存为模板。`);
 }
+
+function deleteTemplate() {
+  if (busy || drag) return;
+  const list = loadTemplates(), index = el('templates').selectedIndex;
+  if (!list[index]) return;
+  const [removed] = list.splice(index, 1);
+  if (!saveTemplates(list)) return;
+  renderTemplates(list, index);
+  (list.length ? el('templates') : el('saveTemplate')).focus();
+  message(`已删除模板「${removed.name}」。`);
+}
+
 function applyTemplate() {
-  if (busy || !data.notes.length) return;
-  const list = loadTemplates(), index = Number(el('templates').value);
-  const template = list[index];
+  if (busy || drag) return;
+  const template = loadTemplates()[el('templates').selectedIndex];
   if (!template) { message('先存一个模板。'); return; }
-  const phrase = data.notes[selected]?.phrase ?? 1;
-  const targets = phraseNotes(phrase);
-  if (!targets.length) return;
+  const targets = ranges[row].map(i => data.notes[i]);
   const beat = 60 / grid.bpm, base = targets[0].start;
   edit(() => template.notes.forEach((step, i) => {
     const note = targets[i];
@@ -537,7 +586,8 @@ function gridChanged() {
 }
 
 function dirty() {
-  return structureDirty || gridChanged() || changes().length > 0 || calibrated !== baseline.calibrated ||
+  return structureDirty || gridChanged() || changes().length > 0 || midiProgram !== baseline.midiProgram ||
+    calibrated !== baseline.calibrated ||
     confirmed.size !== baseline.confirmed.length || baseline.confirmed.some(phrase => !confirmed.has(phrase));
 }
 
@@ -580,12 +630,14 @@ function renderControls(updateFields = true) {
   el('phase').value = grid.phase.toFixed(3);
   el('bpm').value = Number(grid.bpm.toFixed(5));
   el('adjustment').value = grid.adjustment.toFixed(3);
+  el('midiProgram').value = midiProgram;
   const locked = busy;
+  updateTemplateControls();
   el('deleteSel').disabled = locked || !data.notes.length;
   el('duplicateSel').disabled = locked || !data.notes.length;
   for (const id of ['beatStart','beatLength','applyBeats','shiftLeft','shiftRight','quantize',
                      'bpm','phase','snap','setPhase','adjustment','earlier','later','resetOffset','midi',
-                     'listen','single','speed','track','click','synth','seek']) el(id).disabled = locked;
+                     'listen','single','speed','track','midiProgram','click','synth','seek','rhythmView','pitchView']) el(id).disabled = locked;
   el('synth').disabled = locked || el('track').value === 'off';
   el('save').disabled = locked || !dirty();
   el('undo').disabled = locked || !history.length;
@@ -625,7 +677,7 @@ function showRow(time) {
 }
 
 function choose(i, seekThere = true) {
-  if (busy) return;
+  if (busy || drag || marquee) return;
   free = null;
   selected = i;
   row = rowOf[i];
@@ -681,6 +733,47 @@ function connectSoftTone(nodes, frequency, start, duration, volume, type, output
   nodes.push(osc);
 }
 
+function loadMidiTone(program) {
+  if (!midiSamples.has(program)) {
+    const request = loadAudio(`/midi-tone/${program}`).catch(() => {
+      midiSamples.delete(program);
+      throw Error('无法加载所选 MIDI 音色，请重试。');
+    });
+    midiSamples.set(program, request);
+  }
+  return midiSamples.get(program);
+}
+
+function playMidiSample(nodes, buffer, sustain, pitch, start, duration, elapsed, speed) {
+  // 一个文件包含 C1 至 C8 的八个两秒采样。用最近的采样移调，减小音色失真。
+  const octave = clamp(Math.round((pitch-24)/12), 0, 7);
+  const sampleStart = 2*octave, sampleEnd = sampleStart+2;
+  const loopStart = .65, loopEnd = 1.65;
+  const ratio = 2**((pitch-(24+12*octave))/12);
+  const playbackRate = ratio*speed;
+  let offset = elapsed*ratio;
+  if (sustain && offset >= loopEnd) offset = loopStart + (offset-loopStart)%(loopEnd-loopStart);
+  if (!sustain) duration = Math.min(duration, (sampleEnd-sampleStart-offset)/playbackRate);
+  if (duration <= .001) return;
+  const sample = context.createBufferSource(), gain = context.createGain();
+  sample.buffer = buffer;
+  sample.playbackRate.value = playbackRate;
+  sample.loop = sustain;
+  if (sustain) {
+    sample.loopStart = sampleStart + loopStart;
+    sample.loopEnd = sampleStart + loopEnd;
+  }
+  const end = start+duration;
+  gain.gain.setValueAtTime(0, start);
+  gain.gain.linearRampToValueAtTime(.86, start+Math.min(.006,duration/4));
+  gain.gain.setValueAtTime(.86, end-Math.min(.04,duration/3));
+  gain.gain.linearRampToValueAtTime(0, end);
+  sample.connect(gain).connect(mixer.midi);
+  sample.start(start, sampleStart+offset);
+  sample.stop(end);
+  nodes.push(sample);
+}
+
 async function play(start, end) {
   stop();
   // 自由视图下开始播放或「播放本句」时回到乐句视图，避免播放头跑出当前窗口。
@@ -689,8 +782,11 @@ async function play(start, end) {
   try {
     const layer = el('track').value;
     const synth = layer === 'off' || el('synth').checked;
-    const [events] = await Promise.all([synth ? midiEvents() : null, context.resume()]);
+    const program = midiProgram;
+    const [events, tone] = await Promise.all([synth ? midiEvents() : null,
+      synth ? loadMidiTone(program) : null, context.resume()]);
     if (request !== playRequest) return;
+    if (events && program !== midiProgram) return play(start, end);
     const max = timelineEnd();
     start = clamp(start, 0, max);
     end = clamp(end ?? max, 0, max);
@@ -712,15 +808,14 @@ async function play(start, end) {
       nodes.push(track);
     }
     if (events) {
+      const {sustain} = midiTones.get(program);
       for (const n of events) {
         if (n.start >= end) break;
         const left = Math.max(start, n.start), right = Math.min(end, n.end);
         if (right <= left) continue;
         const p = useOriginal ? n.pitch - (data.backing_shift || 0) : n.pitch;
-        const hz = 440 * 2**((p-69)/12) * rate;
         const at = clock+(left-start)/rate, len = (right-left)/rate;
-        connectSoftTone(nodes, hz, at, len, .31, 'triangle',mixer.midi);
-        connectSoftTone(nodes, 2*hz, at, len, .075, 'sine',mixer.midi);
+        playMidiSample(nodes, tone, sustain, p, at, len, left-n.start, rate);
       }
     }
     if (el('click').checked) {
@@ -743,7 +838,9 @@ async function play(start, end) {
       }
     };
     animate();
-  } catch (error) { message(error.message); }
+  } catch (error) {
+    if (request === playRequest) message(error.message);
+  }
 }
 
 async function listenNotes(first, last, before, after) {
@@ -790,12 +887,26 @@ function viewport() {
   return [a,b];
 }
 
-// 画布纵向布局；纵向缩放时所有 y 坐标按比例放大，波形幅度也跟着变高。
-function layout() {
+// 音高视图按当前乐句排半音行，拖动时固定范围，避免网格跟着音块移动。
+function pitchLanes(indices) {
+  const pitches = (indices.length ? indices : [selected]).map(i => midiPitch(data.notes[i]));
+  const low = Math.max(0, Math.min(...pitches) - 6), high = Math.min(127, Math.max(...pitches) + 6);
+  const step = clamp(360 / (high-low+1), 9, 18)*zoomY;
+  return {low, high, step};
+}
+
+function canvasView() {
+  const rect = canvas.getBoundingClientRect();
+  const [start,end] = drag ? [drag.startTime, drag.endTime] : viewport();
+  const indices = free ? data.notes.flatMap((n, i) => n.end > start && n.start < end ? [i] : []) : ranges[row];
   const s = zoomY;
-  return {height: Math.round(172*s), ruler: 18*s, top: 12*s, headTop: 15*s,
+  const bar = (pitchView && !buffers.original ? 78 : 126)*s, gutter = pitchView ? 44 : 0;
+  const lanes = pitchView ? (drag?.lanes ?? pitchLanes(indices)) : null;
+  const noteBottom = lanes ? bar + (lanes.high-lanes.low+1)*lanes.step : bar+35*s;
+  return {rect, start, end, indices, gutter, width: Math.max(1, rect.width-gutter), lanes,
+          height: Math.round(lanes ? noteBottom : 172*s), ruler: 18*s, top: 12*s, headTop: 15*s,
           wave1: 47*s, wave2: 96*s, amp: 28*s, label1: 29*s, label2: 80*s,
-          bar: 126*s, barHeight: 31*s, midi: 159*s, font: 12*s};
+          bar, barHeight: lanes ? lanes.step-2 : 31*s, noteBottom, midi: 159*s};
 }
 
 // 横向：时间轴比例（1× 显示整句，越大看得越细）；纵向：波形和音符条高度。
@@ -818,20 +929,57 @@ function pan(fraction) {
   draw();
 }
 
-// 自由视图下把窗口附近所有乐句的音都画出来，方便对着空拍和下一句校时。
-function visible() {
-  if (!free) return ranges[row];
-  const [a,b] = viewport();
-  return data.notes.flatMap((n, i) => n.end > a && n.start < b ? [i] : []);
-}
-
 function setZoomY(value) {
   zoomY = clamp(Math.round(value*20)/20, .75, 2.5);
   el('heightLabel').textContent = Math.round(zoomY*100)+'%';
   draw();
 }
 
-function drawWave(buffer, zero, a, b, width, y, color, amp = 28) {
+function setPitchView(value) {
+  if (busy || drag || marquee) return;
+  pitchView = value;
+  el('rhythmView').setAttribute('aria-pressed', !value);
+  el('pitchView').setAttribute('aria-pressed', value);
+  el('timelineHelp').textContent = value ? '横拖改起音，纵拖按半音改音高，拖右边缘改时值。'
+    : '横拖音块改起音，拖右边缘改时值。';
+  showMidiLength();
+  draw();
+}
+
+function moveNoteTimes(d, seconds) {
+  const inside = new Set(d.indices);
+  let low = -Infinity, high = Infinity;
+  for (const i of d.indices) {
+    const [start, end] = d.before.times[i];
+    if (!inside.has(i-1)) low = Math.max(low, (data.notes[i-1]?.end ?? 0) - start);
+    if (!inside.has(i+1)) high = Math.min(high, (data.notes[i+1]?.start ?? data.duration) - end);
+  }
+  const wanted = gridTime(d.start+seconds) - d.start;
+  const offset = clamp(wanted, low, Math.max(low, high));
+  for (const i of d.indices) {
+    const [start, end] = d.before.times[i];
+    Object.assign(data.notes[i], {start:round(start+offset), end:round(end+offset)});
+  }
+}
+
+function moveNotePitches(d, pixels) {
+  let low = -Infinity, high = Infinity;
+  for (const i of d.indices) {
+    const note = d.before.notes[i];
+    const [min, max] = transposeLimits(note);
+    low = Math.max(low, min);
+    high = Math.min(high, max);
+    if (d.visible.has(i)) {
+      const pitch = midiPitch(note);
+      low = Math.max(low, d.lanes.low - pitch);
+      high = Math.min(high, d.lanes.high - pitch);
+    }
+  }
+  const delta = clamp(Math.round(-pixels/d.lanes.step), low, high);
+  for (const i of d.indices) setNotePitch(data.notes[i], d.before.notes[i], delta);
+}
+
+function drawWave(buffer, zero, a, b, width, y, color, amp, left) {
   const samples = buffer.getChannelData(0), rate = buffer.sampleRate;
   paint.strokeStyle = color;
   paint.beginPath();
@@ -841,10 +989,30 @@ function drawWave(buffer, zero, a, b, width, y, color, amp = 28) {
     if (end <= start) continue;
     let lo = 0, hi = 0, step = Math.max(1, Math.floor((end-start)/16));
     for (let i = start; i < end; i += step) { lo = Math.min(lo,samples[i]); hi = Math.max(hi,samples[i]); }
-    paint.moveTo(px+.5,y+lo*amp);
-    paint.lineTo(px+.5,y+hi*amp+.3);
+    paint.moveTo(left+px+.5,y+lo*amp);
+    paint.lineTo(left+px+.5,y+hi*amp+.3);
   }
   paint.stroke();
+}
+
+function drawPitchLanes(view) {
+  const {low, high, step} = view.lanes;
+  const selectedPitch = midiPitch(data.notes[selected]);
+  paint.font = `${clamp(step-3, 8, 11)}px sans-serif`;
+  for (let pitch = high; pitch >= low; pitch--) {
+    const y = view.bar + (high-pitch)*step;
+    const black = PITCH_NAMES[pitch % 12].length > 1;
+    paint.fillStyle = black ? '#e9eff1' : '#f8fafb';
+    paint.fillRect(0, y, view.rect.width, step);
+    paint.fillStyle = pitch === selectedPitch ? '#cee1e8' : black ? '#c7d5db' : '#e7eef1';
+    paint.fillRect(0, y, view.gutter, step);
+    paint.fillStyle = pitch % 12 === 0 ? '#a3b9c2' : '#d9e4e8';
+    paint.fillRect(0, y, view.rect.width, 1);
+    if (step >= 11 || pitch % 12 === 0 || pitch === selectedPitch) {
+      paint.fillStyle = '#24434f';
+      paint.fillText(pitchName(pitch), 7, y + step*.73);
+    }
+  }
 }
 
 function draw() {
@@ -860,8 +1028,8 @@ function draw() {
     const n = playback?.events?.[i] ?? data.notes[i];
     b.classList.toggle('sounding', n.start <= t && t < n.end);
   }
-  const L = layout();
-  const width = Math.max(1, Math.round(canvas.getBoundingClientRect().width));
+  const L = canvasView(), a = L.start, b = L.end;
+  const width = Math.max(1, Math.round(L.rect.width));
   const ratio = window.devicePixelRatio || 1;
   canvas.style.height = L.height+'px';
   if (canvas.width !== Math.round(width*ratio) || canvas.height !== Math.round(L.height*ratio)) {
@@ -870,7 +1038,10 @@ function draw() {
   }
   paint.setTransform(ratio,0,0,ratio,0,0);
   paint.clearRect(0,0,width,L.height);
-  const [a,b] = viewport(), span = b-a, scale = value => (value-a)*width/span;
+  if (L.lanes) drawPitchLanes(L);
+  paint.save();
+  paint.beginPath(); paint.rect(L.gutter,0,L.width,L.height); paint.clip();
+  const scale = value => timeToX(value, L);
   const beat = 60/grid.bpm, div = Number(el('snap').value)||1;
   const step = beat/div;
   for (let k = Math.ceil((a-grid.phase)/step); grid.phase+k*step <= b; k++) {
@@ -878,47 +1049,54 @@ function draw() {
     const whole = k%div === 0;
     paint.strokeStyle = whole ? '#92a8b1' : '#dae4e7';
     paint.beginPath(); paint.moveTo(x,L.ruler); paint.lineTo(x,L.height); paint.stroke();
-    if (whole && beat*width/span>=30) {
+    if (whole && beat*L.width/(b-a)>=30) {
       paint.fillStyle = '#4b6470'; paint.font = Math.round(10*zoomY)+'px sans-serif';
       paint.fillText(time.toFixed(2), x+2, L.top);
     }
   }
   drawWave(buffers.original || buffers.backing, buffers.original ? origin+grid.adjustment : 0,
-           a,b,width,L.wave1,'#36637b',L.amp);
-  if (buffers.original) drawWave(buffers.backing,0,a,b,width,L.wave2,'#7a8880',L.amp);
+           a,b,L.width,L.wave1,'#36637b',L.amp,L.gutter);
+  if (buffers.original) drawWave(buffers.backing,0,a,b,L.width,L.wave2,'#7a8880',L.amp,L.gutter);
   paint.fillStyle = '#334c58'; paint.font = Math.round(12*zoomY)+'px sans-serif';
-  paint.fillText('原曲',6,L.label1);
-  if (buffers.original) paint.fillText('伴奏',6,L.label2);
-  for (const i of visible()) {
+  paint.fillText('原曲',L.gutter+6,L.label1);
+  if (buffers.original) paint.fillText('伴奏',L.gutter+6,L.label2);
+  for (const i of L.indices) {
     const n = data.notes[i], left = scale(n.start), length = scale(n.end)-left;
-    if (left+length<0 || left>width) continue;
+    const top = noteTop(n, L);
+    if (left+length<L.gutter || left>width || top<L.bar || top>=L.noteBottom) continue;
     paint.fillStyle = i===selected ? '#244f63' : picked.has(i) ? '#6f9fb2' : '#d7e5e9';
-    paint.fillRect(left,L.bar,Math.max(2,length-1),L.barHeight);
+    paint.fillRect(left,top,Math.max(2,length-1),L.barHeight);
     // 右边缘画一条浅色把手，提示这里可以拖动改时值。
     if (length > 9) {
       paint.fillStyle = 'rgba(255,255,255,.45)';
-      paint.fillRect(left+length-3.5, L.bar+2, 2, Math.max(4, L.barHeight-4));
+      paint.fillRect(left+length-3.5, top+2, 2, Math.max(2, L.barHeight-4));
     }
     paint.fillStyle = i===selected ? '#fff' : '#172e3a';
-    paint.font = Math.round(11*zoomY)+'px sans-serif';
-    if (length>14) paint.fillText(noteLabel(n),left+4,L.bar+L.barHeight*.65,length-5);
+    paint.font = Math.round(L.lanes ? Math.min(11*zoomY, L.barHeight-2) : 11*zoomY)+'px sans-serif';
+    if (length>14 && L.barHeight>=9) {
+      paint.fillText(noteLabel(n),left+4,top+L.barHeight*(L.lanes ? .77 : .65),length-5);
+    }
     const standard = midiCache?.events?.[i];
     if (standard && (el('synth').checked || el('track').value === 'off')) {
       paint.fillStyle = '#357d75';
-      paint.fillRect(scale(standard.start),L.midi,Math.max(2,scale(standard.end)-scale(standard.start)-1),Math.max(3, 4*zoomY));
+      const midiY = L.lanes ? top+L.barHeight-2 : L.midi;
+      paint.fillRect(scale(standard.start),midiY,Math.max(2,scale(standard.end)-scale(standard.start)-1),
+                     L.lanes ? 2 : Math.max(3, 4*zoomY));
     }
   }
   if (marquee) {
     const mx = Math.min(marquee.x0, marquee.x1), mw = Math.abs(marquee.x1-marquee.x0);
+    const my = Math.min(marquee.y0, marquee.y1), mh = Math.abs(marquee.y1-marquee.y0);
     paint.fillStyle = 'rgba(95,147,166,.22)';
-    paint.fillRect(mx, marquee.top, mw, marquee.bottom-marquee.top);
+    paint.fillRect(mx, my, mw, mh);
     paint.strokeStyle = 'rgba(60,110,130,.7)';
-    paint.strokeRect(mx+.5, marquee.top+.5, mw, marquee.bottom-marquee.top);
+    paint.strokeRect(mx+.5, my+.5, mw, mh);
   }
   if (t>=a && t<=b) {
     paint.strokeStyle = '#b34833';
     paint.beginPath(); paint.moveTo(scale(t),L.headTop); paint.lineTo(scale(t),L.height); paint.stroke();
   }
+  paint.restore();
 }
 
 function edit(change, success = '修改已暂存，可立即叠听 MIDI。') {
@@ -977,7 +1155,7 @@ async function saveOrExport(path, overall) {
   busy = true;
   stop();
   renderControls(false);
-  const body = {revision, grid};
+  const body = {revision, grid, midi_program:midiProgram};
   if (structureDirty || baseline.notes.length !== data.notes.length) {
     body.notes = data.notes;
   } else {
@@ -1010,7 +1188,8 @@ async function saveOrExport(path, overall) {
       savedGrid = {...grid};
       history = [];
       redoStack.length = 0;
-      message(overall === true ? '整曲已校准，melody.mid 已更新。' : '校时已保存。');
+      message(overall === true ? '整曲已校准，melody.mid 已更新。'
+        : result.midi_updated ? '已保存，melody.mid 的音色已更新。' : '校时已保存。');
     }
   } catch (error) { message(error.message); } finally { busy = false; renderControls(false); }
 }
@@ -1027,6 +1206,18 @@ function bind() {
   };
   el('single').onclick = () => {
     listenNotes(selected,selected,.25,.2);
+  };
+  el('midiProgram').onchange = () => {
+    const program = Number(el('midiProgram').value);
+    if (busy || drag || program === midiProgram) {
+      el('midiProgram').value = midiProgram;
+      return;
+    }
+    history.push(capture());
+    redoStack.length = 0;
+    midiProgram = program;
+    renderControls(false);
+    if (playback?.events) play(currentTime(), playback.end);
   };
   for (const id of ['track','synth','click','speed']) {
     el(id).onchange = () => {
@@ -1061,6 +1252,8 @@ function bind() {
     if (end && position < timelineEnd()-.01) play(position, Math.max(position+.02, end));
   };
   slider.onpointerup = slider.onpointercancel = slider.onlostpointercapture = finishScrub;
+  el('rhythmView').onclick = () => setPitchView(false);
+  el('pitchView').onclick = () => setPitchView(true);
   // 缩放：横向改时间轴比例，纵向改波形和音符条的高度。
   el('zoomIn').onclick = () => setZoomX(zoomX*1.25);
   el('zoomOut').onclick = () => setZoomX(zoomX/1.25);
@@ -1070,6 +1263,7 @@ function bind() {
   el('panRight').onclick = () => pan(.5);
   el('wrapRow').onclick = () => { free = null; draw(); };
   canvas.addEventListener('wheel', event => {
+    if (drag || marquee) { event.preventDefault(); return; }
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault();
       setZoomX(zoomX*(event.deltaY < 0 ? 1.25 : .8));
@@ -1082,138 +1276,127 @@ function bind() {
     }
   }, {passive:false});
   canvas.addEventListener('dblclick', () => { setZoomX(1); setZoomY(1); });
-  // 在音符条上按下：空白处松开是定位，音符上拖动是改位置（拖右侧边缘改时值），松手才落盘。
+  // 点空白处定位，音块中间按拖动方向编辑，右边缘专用于调整时值。
   canvas.addEventListener('pointerdown', event => {
-    if (busy) return;
-    const rect = canvas.getBoundingClientRect();
-    const L = layout();
-    const x = event.clientX-rect.left, y = event.clientY-rect.top;
-    if (y < L.bar || y > L.bar+L.barHeight+4) return;
-    const [a,b] = viewport(), width = rect.width;
-    const i = hitNote(x, width);
+    if (busy || drag || marquee || event.button !== 0) return;
+    const view = canvasView();
+    const x = event.clientX-view.rect.left, y = event.clientY-view.rect.top;
+    if (x < view.gutter || y < view.bar || y > view.noteBottom) return;
+    const i = hitNote(x, y, view);
+    const multiple = event.shiftKey || event.ctrlKey || event.metaKey;
     if (i < 0) {
-      // 按住 Ctrl/Shift 在空白处拉框，按时间范围多选。
-      if (event.shiftKey || event.ctrlKey || event.metaKey) {
-        marquee = {x0: x, x1: x, top: L.bar, bottom: L.bar+L.barHeight+4};
+      if (multiple) {
+        marquee = {pointer: event.pointerId, x0: x, x1: x, y0: view.lanes ? y : view.bar,
+                   y1: view.lanes ? y : view.noteBottom};
+        canvas.setPointerCapture(event.pointerId);
         draw();
         event.preventDefault();
       }
       return;
     }
-    // Shift/Ctrl 点选多个音，便于整段删除或平移。
-    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+    if (multiple) {
       if (picked.has(i)) picked.delete(i); else picked.add(i);
       selected = i;
       row = rowOf[i];
-      draw(); renderControls();
+      renderControls();
       event.preventDefault();
       return;
     }
     if (!picked.has(i)) picked.clear();
     stop();
-    const n = data.notes[i], x1 = timeToX(n.end,a,b,width);
-    drag = {i, mode: Math.abs(x-x1) < edgeZone(n,a,b,width) ? 'length' : 'move', before: capture(),
-            x0: event.clientX, a, b, width, start: n.start, end: n.end, moved: false,
-            group: picked.size > 1 && picked.has(i) ? [...picked].sort((p,q)=>p-q) : null};
+    const note = data.notes[i];
+    const indices = picked.size > 1 ? [...picked] : [i];
+    const mode = indices.length === 1 && onNoteEdge(note, x, view) ? 'length' : pitchView ? null : 'move';
+    drag = {i, mode, before: capture(), indices, visible: new Set(view.indices), lanes: view.lanes,
+            pointer: event.pointerId, x0: event.clientX, y0: event.clientY,
+            startTime: view.start, endTime: view.end, width: view.width, start: note.start, end: note.end, moved: false};
     selected = i;
     row = rowOf[i];
-    canvas.style.cursor = drag.mode === 'length' ? 'col-resize' : 'grabbing';
+    canvas.style.cursor = mode === 'length' ? 'col-resize' : 'grabbing';
     syncFields();
     draw();
-    try { canvas.setPointerCapture(event.pointerId); } catch (_) {}
+    canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
   canvas.addEventListener('pointermove', event => {
-    const rect = canvas.getBoundingClientRect();
     if (marquee) {
-      marquee.x1 = event.clientX-rect.left;
+      if (marquee.pointer !== event.pointerId) return;
+      const view = canvasView();
+      marquee.x1 = clamp(event.clientX-view.rect.left, view.gutter, view.rect.width);
+      if (view.lanes) marquee.y1 = clamp(event.clientY-view.rect.top, view.bar, view.noteBottom);
       draw();
       return;
     }
     if (!drag) {
-      // 悬停时用光标区分两种拖动：右边缘是左右箭头，音块中间是抓手。
-      const L = layout(), x = event.clientX-rect.left, y = event.clientY-rect.top;
-      if (y >= L.bar && y <= L.bar+L.barHeight+4) {
-        const i = hitNote(x, rect.width);
-        if (i >= 0) {
-          const [va,vb] = viewport();
-          canvas.style.cursor = Math.abs(x-timeToX(data.notes[i].end,va,vb,rect.width))
-            < edgeZone(data.notes[i],va,vb,rect.width) ? 'col-resize' : 'grab';
-          return;
-        }
-      }
-      canvas.style.cursor = 'crosshair';
+      const view = canvasView(), x = event.clientX-view.rect.left, y = event.clientY-view.rect.top;
+      const i = hitNote(x, y, view);
+      const group = picked.size > 1 && picked.has(i);
+      canvas.style.cursor = i < 0 ? 'crosshair' : !group && onNoteEdge(data.notes[i], x, view) ? 'col-resize' : 'grab';
       return;
     }
-    if (Math.abs(event.clientX-drag.x0) > 2) drag.moved = true;
-    if (!drag.moved) return;
-    const n = data.notes[drag.i], beat = 60/grid.bpm;
-    const dt = (event.clientX-drag.x0)/Math.max(1, drag.width)*(drag.b-drag.a);
-    const lo = drag.i > 0 ? data.notes[drag.i-1].end : 0;
-    const hi = drag.i+1 < data.notes.length ? data.notes[drag.i+1].start : data.duration;
-    if (drag.group) {
-      // 多选整组平移：算出整组能走的范围，再整体移动，内部间距不变。
-      const inside = new Set(drag.group);
-      let low = -Infinity, high = Infinity;
-      for (const k of drag.group) {
-        const old = drag.before.times[k];
-        if (!inside.has(k-1)) low = Math.max(low, (k > 0 ? data.notes[k-1].end : 0) - old[0]);
-        if (!inside.has(k+1)) high = Math.min(high, (k+1 < data.notes.length ? data.notes[k+1].start : data.duration) - old[1]);
-      }
-      const want = gridTime(drag.start+dt) - drag.start;
-      const move = clamp(want, low, Math.max(low, high));
-      for (const k of drag.group) {
-        const old = drag.before.times[k];
-        data.notes[k].start = round(old[0]+move);
-        data.notes[k].end = round(old[1]+move);
-      }
-      syncFields();
-      draw();
-      return;
+    if (drag.pointer !== event.pointerId) return;
+    const dx = event.clientX-drag.x0, dy = event.clientY-drag.y0;
+    if (!drag.moved) {
+      const travel = drag.mode ? Math.abs(dx) : Math.max(Math.abs(dx), Math.abs(dy));
+      if (travel <= 3) return;
+      drag.mode ??= Math.abs(dy) > Math.abs(dx) ? 'pitch' : 'move';
+      drag.moved = true;
     }
-    if (drag.mode === 'move') {
-      const length = drag.end-drag.start;
-      const start = clamp(gridTime(drag.start+dt), lo, Math.max(lo, hi-length));
-      n.start = round(start);
-      n.end = round(Math.min(hi, start+length));
+    const dt = dx / drag.width * (drag.endTime-drag.startTime);
+    if (drag.mode === 'pitch') {
+      moveNotePitches(drag, dy);
+    } else if (drag.mode === 'move') {
+      moveNoteTimes(drag, dt);
     } else {
+      const n = data.notes[drag.i], beat = 60/grid.bpm;
+      const hi = data.notes[drag.i+1]?.start ?? data.duration;
       n.end = round(Math.max(n.start+beat/8, n.start+fitLength(drag.end+dt-n.start, hi-n.start)));
     }
     syncFields();
     draw();
   });
   canvas.addEventListener('pointerup', event => {
-    const rect = canvas.getBoundingClientRect();
-    const [a,b] = viewport();
-    const x = event.clientX-rect.left;
-    const t = a+(b-a)*x/rect.width;
+    if (busy) return;
+    const view = canvasView();
     if (marquee) {
+      if (marquee.pointer !== event.pointerId) return;
       const m = marquee;
       marquee = null;
-      const lo = a+(b-a)*Math.min(m.x0, m.x1)/rect.width;
-      const hi = a+(b-a)*Math.max(m.x0, m.x1)/rect.width;
-      const hit = data.notes.map((n, i) => i).filter(i => data.notes[i].end > lo && data.notes[i].start < hi);
+      const lo = xToTime(Math.min(m.x0, m.x1), view), hi = xToTime(Math.max(m.x0, m.x1), view);
+      const top = Math.min(m.y0, m.y1), bottom = Math.max(m.y0, m.y1);
+      const hit = view.indices.filter(i => {
+        const n = data.notes[i], y = noteTop(n, view);
+        return n.end > lo && n.start < hi && y+view.barHeight > top && y < bottom;
+      });
       if (hit.length) {
         hit.forEach(i => picked.add(i));
         selected = hit[0];
         row = rowOf[selected];
       }
-      draw(); renderControls();
+      renderControls();
       message(hit.length ? `框选 ${hit.length} 个音。` : '框选范围内没有音。');
       return;
     }
     if (drag) {
+      if (drag.pointer !== event.pointerId) return;
       const d = drag;
       drag = null;
       canvas.style.cursor = 'crosshair';
       if (d.moved) {
         try {
           validateNotes();
-          invalidateEditedPhrases(d.before);
-          history.push(d.before);
-          redoStack.length = 0;
-          message(d.group ? `已移动 ${d.group.length} 个音，可立即叠听 MIDI。`
-                          : '已拖动第 ' + (d.i+1) + ' 音，可立即叠听 MIDI。');
+          const changed = d.indices.some(i => {
+            const note = data.notes[i], previous = d.before.notes[i];
+            return note.start !== previous.start || note.end !== previous.end || note.pitch !== previous.pitch;
+          });
+          if (changed) {
+            if (d.mode === 'pitch') structureDirty = true;
+            invalidateEditedPhrases(d.before);
+            history.push(d.before);
+            redoStack.length = 0;
+            message(d.mode === 'pitch' ? `已调整 ${d.indices.length} 个音的音高，可立即叠听 MIDI。`
+                                       : `已调整 ${d.indices.length} 个音的时间，可立即叠听 MIDI。`);
+          }
         } catch (error) { restore(d.before); message(error.message); }
       } else {
         choose(d.i, false);
@@ -1221,12 +1404,22 @@ function bind() {
       renderControls();
       return;
     }
-    if (event.clientY-rect.top >= layout().bar) {
-      const match = ranges[row].find(i => data.notes[i].start <= t && t < data.notes[i].end);
-      if (match !== undefined) choose(match,false);
-    }
-    seek(t,false);
+    const x = event.clientX-view.rect.left;
+    if (x >= view.gutter && !event.shiftKey && !event.ctrlKey && !event.metaKey) seek(xToTime(x, view), false);
   });
+  const cancelCanvasDrag = event => {
+    if (event.pointerId === drag?.pointer) {
+      const before = drag.before;
+      drag = null;
+      canvas.style.cursor = 'crosshair';
+      restore(before);
+      renderControls();
+    } else if (event.pointerId === marquee?.pointer) {
+      marquee = null;
+      draw();
+    }
+  };
+  canvas.onpointercancel = canvas.onlostpointercapture = cancelCanvasDrag;
   for (const id of ['bpm','phase','adjustment']) el(id).onchange = () => changeGrid({[id]:el(id).valueAsNumber});
   el('setPhase').onclick = () => changeGrid({phase:round(currentTime())});
   el('earlier').onclick = () => changeGrid({adjustment:round(grid.adjustment-.01)});
@@ -1262,7 +1455,8 @@ function bind() {
   el('insertNote').onclick = insertNote;
   el('saveTemplate').onclick = saveTemplate;
   el('applyTemplate').onclick = applyTemplate;
-  renderTemplates();
+  el('deleteTemplate').onclick = deleteTemplate;
+  renderTemplates(loadTemplates());
   const scheduleAutoSave = () => {
     if (autoSaveTimer) clearInterval(autoSaveTimer);
     const minutes = Number(el('autoSave').value) || 0;
@@ -1296,7 +1490,7 @@ function bind() {
   document.addEventListener('keydown',event=>{
     const typing = event.target instanceof Element && event.target.matches('input, select, textarea');
     if (typing) return;
-    if (busy) return;
+    if (busy || drag || marquee) return;
     if (event.code === 'Delete' || event.code === 'Backspace') {
       event.preventDefault(); deletePicked();
     } else if ((event.ctrlKey || event.metaKey) && event.code === 'KeyC') {
@@ -1334,6 +1528,9 @@ async function main() {
   savedGrid = {...grid};
   calibrated = data.calibrated;
   confirmed = new Set(data.calibrated_phrases);
+  for (const tone of info.midi_tones) midiTones.set(tone.program, tone);
+  el('midiProgram').replaceChildren(...info.midi_tones.map(tone => new Option(tone.label, tone.program)));
+  midiProgram = midiTones.has(data.midi_program) ? data.midi_program : info.default_midi_program;
   baseline = capture();
   rebuildRanges();
   context = new AudioContext();

@@ -9,7 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from project import compact_note, compact_project, notes_by_phrase
-from review_audio import audio_for_review, midi_bytes, playback_grid, standard_midi, wav_bytes
+from review_audio import (DEFAULT_MIDI_PROGRAM, MIDI_TONES, audio_for_review, midi_bytes,
+                          playback_grid, standard_midi, wav_bytes)
 from subtitles import make_ass
 from workflow import project_lock, save_calibrated_project, write_json
 
@@ -158,6 +159,10 @@ def serve(project, no_browser, original_override=None):
     if reference is not None:
         audio["/original"] = wav_bytes(reference)
     mixer_settings = doc.with_name("review-mixer.json")
+    tones = [dict(program=program, label=label, sustain=sustain) for program, label, sustain in MIDI_TONES]
+    tone_programs = {tone["program"] for tone in tones}
+    tone_folder = Path(__file__).with_name("midi_tones")
+    tone_assets = {f"/midi-tone/{program}": tone_folder / f"{program}.mp3" for program in tone_programs}
 
     def project_grid(data):
         grid = dict(initial_grid, adjustment=data.get("review_sync_seconds", 0.))
@@ -200,11 +205,16 @@ def serve(project, no_browser, original_override=None):
                 return self.reply(200, "text/javascript; charset=utf-8", controls)
             if self.path in audio:
                 return self.reply(200, "audio/wav", audio[self.path])
+            if self.path in tone_assets:
+                try:
+                    return self.reply(200, "audio/mpeg", tone_assets[self.path].read_bytes())
+                except OSError:
+                    return self.send_error(404)
             if self.path == "/project":
                 raw = doc.read_bytes()
                 project_data = compact_project(json.loads(raw.decode("utf-8-sig")))
                 return self.send_json(200, dict(project=project_data, grid=project_grid(project_data), origin=origin, alignment=kind,
-                                      mixer=read_mixer(),
+                                      mixer=read_mixer(), midi_tones=tones, default_midi_program=DEFAULT_MIDI_PROGRAM,
                                       revision=hashlib.sha256(raw).hexdigest(), token=token))
             self.send_error(404)
 
@@ -229,6 +239,15 @@ def serve(project, no_browser, original_override=None):
                     if req["revision"] != hashlib.sha256(raw).hexdigest():
                         return self.send_json(409, {"error": "另一处已修改时间表，请刷新后重试。"})
                     data = compact_project(json.loads(raw.decode("utf-8-sig")))
+                    saved_program = data.get("midi_program", DEFAULT_MIDI_PROGRAM)
+                    program = req.get("midi_program", saved_program)
+                    if "midi_program" in req:
+                        if type(program) is not int or program not in tone_programs:
+                            raise ValueError("请选择可用的 MIDI 音色。")
+                        if program == DEFAULT_MIDI_PROGRAM:
+                            data.pop("midi_program", None)
+                        else:
+                            data["midi_program"] = program
                     grid_changed = req["grid"] != project_grid(data)
                     apply_grid(data, req["grid"])
                     previous_notes = [n.copy() for n in data["notes"]]
@@ -245,12 +264,13 @@ def serve(project, no_browser, original_override=None):
                     if original_override:
                         data["original"] = str(original)
                     backup_project(doc, int(req.get("backupCount") or 20))
-                    if req.get("calibrated") is True:
+                    midi_updated = req.get("calibrated") is True or (data["calibrated"] and program != saved_program)
+                    if midi_updated:
                         save_calibrated_project(doc, data)
                     else:
                         write_json(doc, data)
                     revision = hashlib.sha256(doc.read_bytes()).hexdigest()
-                self.send_json(200, dict(revision=revision, calibrated=data["calibrated"],
+                self.send_json(200, dict(revision=revision, calibrated=data["calibrated"], midi_updated=midi_updated,
                                          calibrated_phrases=data["calibrated_phrases"]))
             except (ValueError, KeyError, TypeError, OSError, IndexError) as exc:
                 self.send_json(400, {"error": str(exc)})

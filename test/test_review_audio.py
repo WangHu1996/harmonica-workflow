@@ -9,7 +9,7 @@ import mido
 import numpy as np
 
 from alignment import RATE
-from review_audio import MIDI_LENGTHS, PPQ, _warp, midi_bytes, standard_midi
+from review_audio import DEFAULT_MIDI_PROGRAM, MIDI_LENGTHS, PPQ, _warp, midi_bytes, standard_midi
 
 
 class ReviewAudioTests(unittest.TestCase):
@@ -21,6 +21,7 @@ class ReviewAudioTests(unittest.TestCase):
         ]}
         midi = mido.MidiFile(file=io.BytesIO(midi_bytes(data, 120, .7)))
         self.assertEqual(midi.ticks_per_beat, PPQ)
+        self.assertEqual(midi.tracks[1][1].program, DEFAULT_MIDI_PROGRAM)
         self.assertEqual([(m.time, m.tempo) for m in midi.tracks[0] if m.type=="set_tempo"],
                          [(0, 20000), (PPQ-3*120, 500000)])
         elapsed = 0.
@@ -33,6 +34,11 @@ class ReviewAudioTests(unittest.TestCase):
             self.assertEqual(pitch, expected_pitch)
             self.assertAlmostEqual(actual, expected, delta=.0006)
         self.assertEqual(len(events), 4)
+
+        selected = mido.MidiFile(file=io.BytesIO(midi_bytes({**data, "midi_program": 73}, 120, .7)))
+        self.assertEqual(selected.tracks[1][1].program, 73)
+        self.assertEqual([event for event in selected if event.type != "program_change"],
+                         [event for event in midi if event.type != "program_change"])
 
     def test_standard_midi_prefers_inter_onset_length_but_keeps_rests_and_phrase_end(self):
         # 第一音人声提早收音，第二音之后有明确休止，最后一音按长音收拢。
