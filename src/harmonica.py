@@ -4,15 +4,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-from project import read_project
-from subtitles import badge_event, make_ass, video
-import workflow
+from core import workflow
+from core.project import read_project
+from exports.subtitles import badge_event, make_ass, video
 
 
 def main():
     # 双击启动和拖入一个目录进入网页工作台；其余参数交给命令行解析器。
     if len(sys.argv) == 1 or (len(sys.argv) == 2 and Path(sys.argv[1]).expanduser().is_dir()):
-        from studio import serve
+        from web.studio import serve
         return serve(sys.argv[1] if len(sys.argv) == 2 else "")
     parser = argparse.ArgumentParser(description="Offline numbered-notation karaoke for harmonica.")
     cmds = parser.add_subparsers(dest="action", required=True)
@@ -67,13 +67,13 @@ def main():
     pre.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.action == "studio":
-        from studio import serve
+        from web.studio import serve
         return serve(args.folder, args.no_browser)
     if args.action == "evaluate":
-        from evaluate_timing import evaluate_folder
+        from audio.evaluate_timing import evaluate_folder
         return evaluate_folder(args.folder, args.save_profile)
     if args.action == "preview":
-        from subtitles import preview as preview_frame
+        from exports.subtitles import preview as preview_frame
         data = read_project(args.json)
         data.setdefault("title", args.json.parent.parent.name)
         layout = dict(workflow.STYLES.get(args.style, {}))
@@ -103,10 +103,10 @@ def main():
     if args.action == "auto":
         return workflow.run(args)
     if args.action == "review":
-        from review import serve
+        from web.review import serve
         return serve(args.project, args.no_browser, args.original, practice=args.practice)
     if args.action == "jianpu":
-        from jianpu import render_file
+        from exports.jianpu import render_file
         source = args.project if args.project.suffix.lower() == ".json" else args.project / "notes.json"
         for path in render_file(source, args.out, args.title, pdf=args.pdf):
             print(path.resolve())

@@ -4,8 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from evaluate_timing import f1
-from rhythm_prior import apply_profile, fit_profile
+from audio.evaluate_timing import f1
+from audio.rhythm_prior import apply_profile, fit_profile
 
 
 class RhythmPriorTests(unittest.TestCase):

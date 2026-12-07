@@ -7,7 +7,7 @@ from itertools import groupby
 from fractions import Fraction
 from pathlib import Path
 
-from alignment import ffmpeg
+from audio.alignment import ffmpeg
 
 
 SCORE_FONT = Path(__file__).with_name("fonts") / "NotoSansCJKsc-Regular.otf"

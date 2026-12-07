@@ -6,7 +6,7 @@ import json
 from itertools import groupby
 from pathlib import Path
 
-LAST_FILE = Path(__file__).resolve().parent.parent / ".last.json"
+LAST_FILE = Path(__file__).resolve().parents[2] / ".last.json"
 FORMAT_VERSION = "v1.0"
 PROJECT_FIELDS = (
     "format_version", "title", "calibrated", "calibrated_phrases",
@@ -120,7 +120,7 @@ def read_calibrated(out):
 
 def set_calibrated(out, value):
     """只在全曲乐句都已确认时允许标记整体校准。"""
-    from workflow import project_lock, save_calibrated_project, write_project
+    from .workflow import project_lock, save_calibrated_project, write_project
 
     path = notes_path(out)
     if not path.is_file():

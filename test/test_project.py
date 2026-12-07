@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-import project
+from core import project
 
 
 class ProjectHelpersTest(unittest.TestCase):
@@ -22,7 +22,7 @@ class ProjectHelpersTest(unittest.TestCase):
                          Path(r"E:\songs\A") / "自动出谱")
 
     def test_calibrated_roundtrip(self):
-        from review_audio import project_midi_bytes
+        from exports.midi import project_midi_bytes
 
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -53,7 +53,7 @@ class ProjectHelpersTest(unittest.TestCase):
             self.assertFalse(table.exists())
 
     def test_csv_export_uses_the_latest_saved_notes(self):
-        from workflow import export_notes_csv, write_json
+        from core.workflow import export_notes_csv, write_json
 
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp) / "notes.json"
@@ -89,7 +89,7 @@ class ProjectHelpersTest(unittest.TestCase):
                     "duration": 2., "calibrated_phrases": [1]}
             doc.write_text(json.dumps(data), encoding="utf-8")
             midi.write_bytes(b"previous MIDI")
-            with patch("workflow.write_json", side_effect=OSError("write failed")):
+            with patch("core.workflow.write_json", side_effect=OSError("write failed")):
                 self.assertFalse(project.set_calibrated(out, True))
             self.assertFalse(project.read_calibrated(out))
             self.assertEqual(midi.read_bytes(), b"previous MIDI")
@@ -127,7 +127,7 @@ class ProjectHelpersTest(unittest.TestCase):
             self.assertEqual(doc.read_bytes(), payload)
 
     def test_timing_changes_clear_confirmation(self):
-        from review import apply_calibration
+        from web.review import apply_calibration
 
         original = [{"phrase": 1, "start": 0.}, {"phrase": 2, "start": 1.}]
         data = {"notes": [original[0], {"phrase": 2, "start": 1.25}],

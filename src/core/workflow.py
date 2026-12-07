@@ -10,9 +10,11 @@ from pathlib import Path
 import tempfile
 import time
 
-from pitch_only import align_recordings
-from project import calibration_state, compact_project, order_project, read_project
-from subtitles import badge_event, make_ass, video
+from audio.pitch_only import align_recordings
+from exports.midi import project_midi_bytes
+from exports.subtitles import badge_event, make_ass, video
+
+from .project import calibration_state, compact_project, order_project, read_project
 
 
 # 新建自动工程的排版预设，坐标基于 1920×1080。row_gap 是两行中心距。
@@ -208,8 +210,6 @@ def export_notes_csv(doc):
 
 def save_calibrated_project(doc, data):
     """调用方持有工程锁。MIDI 导出成功后才保存整曲校准。"""
-    from review_audio import project_midi_bytes
-
     payload = project_midi_bytes(data)
     target = doc.with_name("melody.mid")
     try:
@@ -345,7 +345,6 @@ def _generate(args, inputs, out):
         write_project(doc, compact_project(data))
     ass.write_text(body, encoding="utf-8-sig")
     # 自动工程也导出与成片音轨同零点的 MIDI；有参考谱时按谱面拍位写精确时值。
-    from review_audio import project_midi_bytes
     write_binary(out / "melody.mid", project_midi_bytes(data))
     print(f"BPM {60/data['beat_seconds']:.2f}, source shift {data['source_shift']:+d}, "
           f"{len(data['notes'])} notes.\n{doc}", flush=True)
@@ -378,7 +377,7 @@ def _generate(args, inputs, out):
                   progress=lambda f: _progress(94 + int(5 * f), f'PNG 序列 {f*100:.0f}%'))
             print(folder, flush=True)
     if "jianpu" in wanted:
-        from jianpu import render_file as _render_sheet
+        from exports.jianpu import render_file as _render_sheet
         _progress(0, '一键导出：简谱（PNG + PDF）')
         print('导出简谱（PNG + PDF）…', flush=True)
         _render_sheet(doc, out, title, pdf=True)

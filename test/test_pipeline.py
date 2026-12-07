@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from evaluate_timing import f1, midi_notes
+from audio.evaluate_timing import f1, midi_notes
 
 SONG = ROOT / "demo" / "sarabande"
 REFERENCE_RATE = 44100  # MusicNet 标注坐标对应原始 WAV 采样率。

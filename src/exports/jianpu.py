@@ -8,8 +8,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from project import read_project
-from subtitles import SCORE_FONT, value_marks
+from core.project import read_project
+
+from .subtitles import SCORE_FONT, value_marks
 
 PAGE = (1240, 1754)          # A4 at 150 dpi
 MARGIN = 84

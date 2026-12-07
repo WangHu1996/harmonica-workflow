@@ -4,7 +4,7 @@ import subprocess
 
 import numpy as np
 
-from alignment import RATE, audio_features, ffmpeg, mapping, pitch_shift, transpose
+from .alignment import RATE, audio_features, ffmpeg, mapping, pitch_shift, transpose
 
 
 # 本模块逐音分析用 160 个采样点一帧（10 毫秒）；列 k 对应 MIDI 音高 BASE+k。
@@ -302,13 +302,13 @@ def align_recordings(args, anchors, automatic=False):
     timing_metadata = {}
     if automatic:
         # 自动入口估计移调、拍长和逐音起点。
-        from auto_align import estimate
+        from .auto_align import estimate
         minimum_start = instrumental_intro(original, backing, offset) if not single_track and offset is not None else 0.
         fixed, source_shift, beat, phase, beat_strength = estimate(
             notes, original, backing, None if single_track else offset, features, args.source_shift,
             args.bpm if target_map is None else None, earliest=minimum_start)
         if target_map is not None:
-            from features import beat_grid
+            from .features import beat_grid
             beat, phase, beat_strength = beat_grid(backing, args.bpm)
         else:
             phase += 0 if args.same_timeline else (offset or 0) / RATE
@@ -361,11 +361,11 @@ def align_recordings(args, anchors, automatic=False):
             notes[i]["start"], notes[i]["end"] = (fitted[2*i:2*i+2] / 100).tolist()
     # 音频定时会带上拖拍和抢拍；按请求吸附到拍网格与标准时值，MIDI 与字幕都用这组标准拍位。
     if getattr(args, "quantize", True):
-        from quantize import quantize as snap
+        from .quantize import quantize as snap
         phase = float(timing_metadata.get("beat_phase", 0.))
         applied = False
         if automatic:
-            from rhythm_prior import apply_profile, load_profile
+            from .rhythm_prior import apply_profile, load_profile
             applied = apply_profile(notes, beat, phase, duration, beat_strength, load_profile())
         if not applied:
             snap(notes, beat, phase)

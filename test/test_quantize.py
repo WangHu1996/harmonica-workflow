@@ -4,7 +4,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import unittest
 
-from quantize import quantize, standard_length
+from audio.quantize import quantize, standard_length
 
 
 class QuantizeTests(unittest.TestCase):

@@ -6,12 +6,13 @@ from types import SimpleNamespace
 import mido
 import numpy as np
 
-from pitch_only import align_recordings
-from project import calibration_state, read_project
-from quantize import quantize
-from review_audio import midi_bytes
-from rhythm_prior import apply_profile, fit_profile
-from workflow import _assets, write_json
+from core.project import calibration_state, read_project
+from core.workflow import _assets, write_json
+from exports.midi import midi_bytes
+
+from .pitch_only import align_recordings
+from .quantize import quantize
+from .rhythm_prior import apply_profile, fit_profile
 
 
 def midi_notes(blob):

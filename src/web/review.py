@@ -10,12 +10,13 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from project import calibration_state, compact_note, compact_project, notes_by_phrase, read_project
-from local_web import LocalHandler
-from review_audio import (DEFAULT_MIDI_PROGRAM, MIDI_TONES, audio_for_review, midi_bytes,
-                          playback_grid, standard_midi, wav_bytes)
-from subtitles import make_ass
-from workflow import project_lock, save_calibrated_project, write_json, write_project
+from audio.review_audio import audio_for_review, playback_grid, wav_bytes
+from core.project import calibration_state, compact_note, compact_project, notes_by_phrase, read_project
+from core.workflow import project_lock, save_calibrated_project, write_json, write_project
+from exports.midi import DEFAULT_MIDI_PROGRAM, MIDI_TONES, midi_bytes, standard_midi
+from exports.subtitles import make_ass
+
+from .local_web import STATIC_DIR, LocalHandler
 
 
 MIXER_TRACKS = ("original", "backing", "midi", "click")
@@ -172,7 +173,7 @@ def build_handler(project, original_override=None, *, studio=False):
     # 保存需要本次会话的 token，以及页面读入工程时的文件版本。
     token = secrets.token_urlsafe(24)
     lock = threading.RLock()
-    static = {route: (Path(__file__).with_name(name).read_bytes(), mime) for route, name, mime in (
+    static = {route: ((STATIC_DIR / name).read_bytes(), mime) for route, name, mime in (
         ("/", "review.html", "text/html; charset=utf-8"),
         ("/practice", "practice.html", "text/html; charset=utf-8"),
         ("/review.js", "review.js", "text/javascript; charset=utf-8"),
@@ -200,7 +201,7 @@ def build_handler(project, original_override=None, *, studio=False):
     midi_file = doc.with_name("melody.mid")
     tones = [dict(program=program, label=label, sustain=sustain) for program, label, sustain in MIDI_TONES]
     tone_programs = {tone["program"] for tone in tones}
-    tone_folder = Path(__file__).with_name("midi_tones")
+    tone_folder = STATIC_DIR / "midi_tones"
     tone_assets = {f"/midi-tone/{program}": tone_folder / f"{program}.mp3" for program in tone_programs}
 
     def project_grid(data):

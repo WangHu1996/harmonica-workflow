@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from quantize import DURATIONS
+from .quantize import DURATIONS
 
 PROFILE = Path(__file__).with_name("rhythm_profile.json")
 

@@ -3,8 +3,8 @@ import numpy as np
 from scipy import signal
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
 
-from pitch_only import BASE, STEP
-from features import beat_grid, difference_audio, model_features
+from .features import beat_grid, difference_audio, model_features
+from .pitch_only import BASE, STEP
 
 
 # onsets 的一行对应 10 毫秒。返回递增的整数帧号，让后续算法只在候选起音处比较整份谱。

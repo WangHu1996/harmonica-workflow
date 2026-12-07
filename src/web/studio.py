@@ -15,10 +15,9 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlsplit
 import webbrowser
 
-import commands
-from local_web import LocalHandler
-import project
-import workflow
+from core import commands, project, workflow
+
+from .local_web import STATIC_DIR, LocalHandler
 
 
 FIELDS = ("folder", "out", "original", "score", "backing", "background", "record", "title")
@@ -196,7 +195,7 @@ class Studio:
         if not out or not project.notes_path(out).is_file() or not (out / "melody.mid").is_file():
             raise ValueError("请先生成 MIDI。")
         if self.editor is None:
-            from review import build_handler
+            from .review import build_handler
             self.editor = build_handler(out, studio=True)
         return self.editor
 
@@ -245,7 +244,8 @@ class Studio:
         root = Path(fields["folder"]).expanduser().resolve()
         background = fields["background"]
         doc = project.notes_path(out)
-        argv = commands.auto_argv([sys.executable, "-u", str(Path(__file__).with_name("harmonica.py"))],
+        entry = Path(__file__).resolve().parents[1] / "harmonica.py"
+        argv = commands.auto_argv([sys.executable, "-u", str(entry)],
                                   root, out, score=fields["score"], original=fields["original"],
                                   backing=fields["backing"], title=fields["title"], background=background,
                                   background_video=Path(background).suffix.lower() in workflow.VIDEOS,
@@ -271,8 +271,8 @@ class Studio:
                 raise ValueError(self.logs[-1] if self.logs else "MIDI 生成失败。")
 
     def export(self, out, fields, settings, tasks):
-        from jianpu import render_file
-        from subtitles import badge_event, make_ass, preview, video
+        from exports.jianpu import render_file
+        from exports.subtitles import badge_event, make_ass, preview, video
 
         doc = project.notes_path(out)
         data = project.read_project(doc)
@@ -331,7 +331,7 @@ class Studio:
 
 def serve(initial="", no_browser=False):
     studio = Studio(initial or project.load_last())
-    static = {route: (Path(__file__).with_name(name).read_bytes(), mime) for route, name, mime in (
+    static = {route: ((STATIC_DIR / name).read_bytes(), mime) for route, name, mime in (
         ("/", "studio.html", "text/html; charset=utf-8"),
         ("/studio.js", "studio.js", "text/javascript; charset=utf-8"),
         ("/studio.css", "studio.css", "text/css; charset=utf-8"),

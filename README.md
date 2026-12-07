@@ -10,22 +10,17 @@
 Python 源码集中在 `src\`；`run.cmd` 会从那里启动，测试用 `python -m unittest discover -s test`。
 
 ```text
-harmonica.py      命令入口：studio / auto / review / render
-studio.py         本地网页工作台：工程、校准 MIDI、乐句练习、导出
-workflow.py       auto 总流程：找素材、工程签名、调用定时、写工程、出片
-pitch_only.py     紧凑谱解析与逐音定时：音高显著性、拍速/移调估计、起音与时值
-auto_align.py     自动对齐：起音候选 × ±36 半音移调上的动态规划
-alignment.py      音频特征、分段 DTW 时间映射、移调
-features.py       伴奏抵消、Basic Pitch ONNX 特征、拍点估计
-quantize.py       把音频定时吸附到 1/8 拍网格和标准时值
-subtitles.py      ASS 字幕：双行接棒、逐音扫色、简谱节奏记号；ffmpeg 合成
-jianpu.py         按时间表导出可打印的简谱（A4 分页 PNG）
-review.py         本地校时服务（只绑 127.0.0.1）
-review_audio.py   校时页用的音频、标注 MIDI、标准时值事件
-review.js         review.html  校时页前端
-test/             单元测试 test_*.py 与实际歌曲目录
-demo/sarabande/   真实长笛录音基准及 out/ 中的生成结果
-run.cmd           Windows 启动脚本
+src/
+├── harmonica.py   命令入口
+├── core/          素材发现、工程文件、任务调度和命令参数
+├── audio/         音频特征、谱面解析、自动对齐、节拍量化、回归评估和校准试听
+├── exports/       MIDI、A4 简谱、ASS 字幕及 FFmpeg 视频导出
+│   └── fonts/     简谱和字幕使用的字体
+└── web/           本地工作台和校准服务
+    └── static/    网页 HTML、CSS、JavaScript 和 MIDI 试听采样
+test/              单元测试和流程测试
+demo/sarabande/    真实长笛录音基准及 out/ 中的生成结果
+run.cmd            Windows 启动脚本
 ```
 
 ## 数据流（一条命令）
@@ -45,7 +40,7 @@ run.cmd auto 歌曲目录
         │  │  ├─ features.beat_grid   拍长/相位复核（有 DTW 时）
         │  │  └─ quantize.quantize    吸附拍网格与标准时值
         │  ├─ subtitles.make_ass      notes.json → score.ass
-        │  ├─ review_audio.midi_bytes notes.json → melody.mid
+        │  ├─ exports.midi.midi_bytes notes.json → melody.mid
         │  └─ subtitles.video         ASS + 伴奏 + 背景 → score.mp4
         └─ review.serve              另一次运行：本地校时页
   （单独命令）jianpu.render_file       notes.json → 简谱_1.png …
@@ -144,7 +139,7 @@ python -m unittest discover -s test -p test_pipeline.py -v
 .\run.cmd evaluate local
 ```
 
-要用全部定稿更新默认统计文件，在同一命令末尾加 `--save-profile src\rhythm_profile.json`。统计文件仅包含各类拍位和音长的频率及歌曲数。原有歌曲若需试听新算法，可以给 `auto` 指定新的 `--out` 目录。
+要用全部定稿更新默认统计文件，在同一命令末尾加 `--save-profile src\audio\rhythm_profile.json`。统计文件仅包含各类拍位和音长的频率及歌曲数。原有歌曲若需试听新算法，可以给 `auto` 指定新的 `--out` 目录。
 
 ## 工程签名与复用
 
@@ -171,7 +166,7 @@ python -m unittest discover -s test -p test_pipeline.py -v
 
 - Python 3.9+，`numpy`、`scipy`、`mido`、`Pillow`、`onnxruntime`、`basic-pitch`（`pip install -r requirements.txt`）
 - FFmpeg（需要 libass 与 libx264），`run.cmd` 会在常见安装路径里找，也可以用 `FFMPEG` 环境变量指定
-- 简谱 PNG/PDF、字幕预览和视频使用仓库随附的 Noto Sans CJK SC，Windows、macOS 和 Linux 共用同一份字体。把 `score.ass` 单独交给其他软件时，可把字体一并提供给该软件。 [字体来源和许可证](src/fonts/README.md)
+- 简谱 PNG/PDF、字幕预览和视频使用仓库随附的 Noto Sans CJK SC，Windows、macOS 和 Linux 共用同一份字体。把 `score.ass` 单独交给其他软件时，可把字体一并提供给该软件。 [字体来源和许可证](src/exports/fonts/README.md)
 
 ## 更多
 
@@ -199,7 +194,7 @@ python -m unittest discover -s test -p test_pipeline.py -v
 - 彩色乐句方块在播放进度条上方，两行按时间对齐。点进度线或拖动圆点按秒定位，点方块跳到该句开头。黄色待确认，绿色已确认，在「乐句校准」一行可确认当前句；
 - 乐句校准区内可以保存当前句的节奏、套用选中的模板，或删除该模板；
 - 波形下方可从默认的「节奏」切换到「音高」。纵轴每格一个半音，按导出的 MIDI 音高排布。纵拖音块改音高，横拖改起音，拖右边缘改时值；
-- 「MIDI 音色」默认口琴，可选择 8 种常用乐器。选择同时用于网页的「仅 MIDI」「叠听 MIDI」和导出的 MIDI。网页试听使用本地采样，保存校时会记住这个工程的选择。 [采样来源](src/midi_tones/README.md)
+- 「MIDI 音色」默认口琴，可选择 8 种常用乐器。选择同时用于网页的「仅 MIDI」「叠听 MIDI」和导出的 MIDI。网页试听使用本地采样，保存校时会记住这个工程的选择。 [采样来源](src/web/static/midi_tones/README.md)
 - 「保存校时」可保存部分进度。全部乐句确认后，点「确认整曲已校准」会保存校时并更新 `melody.mid`。改动一个乐句会撤销该句和整曲确认，改动节拍网格或原曲微调会撤销全曲的乐句确认；
 - `notes.json` 用 `calibrated_phrases` 保存已确认的乐句编号，用 `calibrated` 保存整曲确认。音符保存音高、谱面标签、乐句和成片时间。有精确拍位时附拍位和拍长，伴奏音高不同时附 `backing_pitch`。工程重新写入时会清理旧字段；
 - 选中音可直接 ♭/♯/±8 改音高；插入音符可自定义音高；撤销/重做；

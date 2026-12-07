@@ -9,8 +9,8 @@ from importlib import metadata
 import numpy as np
 from scipy import signal
 
-from alignment import RATE
-from pitch_only import STEP
+from .alignment import RATE
+from .pitch_only import STEP
 
 
 def difference_audio(original, backing, offset):

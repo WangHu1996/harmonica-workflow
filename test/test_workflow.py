@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from workflow import _assets
+from core.workflow import _assets
 
 
 class WorkflowAssetTests(unittest.TestCase):

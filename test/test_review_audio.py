@@ -8,13 +8,14 @@ import unittest
 import mido
 import numpy as np
 
-from alignment import RATE
-from review_audio import DEFAULT_MIDI_PROGRAM, MIDI_LENGTHS, PPQ, _warp, midi_bytes, standard_midi
+from audio.alignment import RATE
+from audio.review_audio import _warp
+from exports.midi import DEFAULT_MIDI_PROGRAM, MIDI_LENGTHS, PPQ, midi_bytes, standard_midi
 
 
 class ReviewAudioTests(unittest.TestCase):
     def test_practice_uses_midi_pitches_and_time_relative_to_each_phrase(self):
-        from review import practice_score
+        from web.review import practice_score
 
         data = {"duration": 4., "beat_seconds": .5, "rhythm_zero": .25, "notes": [
             {"phrase": 2, "pitch": 66, "backing_pitch": 68, "label": "#4", "beat_start": 1., "beats": .5},
