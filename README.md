@@ -55,7 +55,7 @@ run.cmd auto 歌曲目录
 
 | 文件 | 内容 |
 | --- | --- |
-| `notes.json` | 逐音时间表、拍位、移调、工程签名、乐句及整曲校准状态 |
+| `notes.json` | 逐音时间表、拍位、移调、工程签名、乐句及整曲校准状态。 [v1.0 字段说明](<notes.json 格式说明.md>) |
 | `notes.csv` | 在工程页点击 MIDI 一栏的「导出 CSV」时，从最新保存的 JSON 生成，可直接用 Excel 打开 |
 | `score.ass` | 双行动态谱字幕 |
 | `melody.mid` | 与成片同零点、按标准拍位导出的旋律 MIDI |
@@ -148,6 +148,8 @@ python -m unittest discover -s test -p test_pipeline.py -v
 
 ## 工程签名与复用
 
+没有 `format_version` 的旧工程可以直接打开和导出，保存校准或复用工程生成 MIDI 时会补写 `v1.0`。带有其他格式版本的工程会提示当前支持的版本。
+
 `notes.json` 里的 `auto_inputs` 记录谱、原曲、伴奏、背景图的文件哈希，以及 `bpm`、`source_shift` 两个覆盖值：
 
 - 完全一致 → 复用保存的逐音时间与人工校时，只重出字幕和视频；
@@ -167,8 +169,9 @@ python -m unittest discover -s test -p test_pipeline.py -v
 
 ## 依赖
 
-- Python 3.9+，`numpy`、`scipy`、`mido`、`onnxruntime`、`basic-pitch`（`pip install -r requirements.txt`）
+- Python 3.9+，`numpy`、`scipy`、`mido`、`Pillow`、`onnxruntime`、`basic-pitch`（`pip install -r requirements.txt`）
 - FFmpeg（需要 libass 与 libx264），`run.cmd` 会在常见安装路径里找，也可以用 `FFMPEG` 环境变量指定
+- 简谱 PNG/PDF、字幕预览和视频使用仓库随附的 Noto Sans CJK SC，Windows、macOS 和 Linux 共用同一份字体。把 `score.ass` 单独交给其他软件时，可把字体一并提供给该软件。 [字体来源和许可证](src/fonts/README.md)
 
 ## 更多
 

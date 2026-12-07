@@ -43,10 +43,12 @@ class ProjectHelpersTest(unittest.TestCase):
             doc.write_text(json.dumps(data), encoding="utf-8")
             self.assertTrue(project.set_calibrated(out, True))
             self.assertTrue(project.read_calibrated(out))
+            self.assertEqual(project.read_project(doc)["format_version"], "v1.0")
             self.assertEqual(midi.read_bytes(), project_midi_bytes(data))
             self.assertFalse(table.exists())
             self.assertTrue(project.set_calibrated(out, False))
             self.assertEqual(project.read_calibration(out), (False, True))
+            self.assertEqual(project.read_project(doc)["format_version"], "v1.0")
             self.assertEqual(midi.read_bytes(), project_midi_bytes(data))
             self.assertFalse(table.exists())
 
@@ -103,6 +105,7 @@ class ProjectHelpersTest(unittest.TestCase):
                 ]}
         cleaned = project.compact_project(data)
         self.assertEqual(cleaned, {
+            "format_version": "v1.0",
             "calibrated": True, "calibrated_phrases": [2, 5, 6], "timing_edited": True,
             "original_to_backing_map": [[0., 1.], [1., 2.]], "layout": {"font_size": 60}, "notes": [
                 {"phrase": 2, "start": 2.},
@@ -111,6 +114,17 @@ class ProjectHelpersTest(unittest.TestCase):
             ],
         })
         self.assertEqual(project.compact_project(cleaned), cleaned)
+
+    def test_unsupported_format_cannot_be_rewritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            doc = out / "notes.json"
+            payload = b'{"format_version": "v2.0", "notes": []}'
+            doc.write_bytes(payload)
+            with self.assertRaisesRegex(ValueError, "v2.0"):
+                project.read_project(doc)
+            self.assertFalse(project.set_calibrated(out, False))
+            self.assertEqual(doc.read_bytes(), payload)
 
     def test_timing_changes_clear_confirmation(self):
         from review import apply_calibration

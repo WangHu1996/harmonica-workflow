@@ -1,16 +1,12 @@
 """Offline harmonica karaoke: compact chart + original + backing -> timed notes, MIDI and video."""
 import argparse
-import json
 import subprocess
 import sys
 from pathlib import Path
 
+from project import read_project
 from subtitles import badge_event, make_ass, video
 import workflow
-
-
-def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
 def main():
@@ -78,7 +74,7 @@ def main():
         return evaluate_folder(args.folder, args.save_profile)
     if args.action == "preview":
         from subtitles import preview as preview_frame
-        data = read_json(args.json)
+        data = read_project(args.json)
         data.setdefault("title", args.json.parent.parent.name)
         layout = dict(workflow.STYLES.get(args.style, {}))
         if args.font_size:
@@ -117,7 +113,7 @@ def main():
         return
     # render 只消费已有的时间表，不再分析音频。
     layout = {k: getattr(args, k) for k in ("font_size", "x", "y", "placement") if getattr(args, k) is not None}
-    data = read_json(args.json)
+    data = read_project(args.json)
     if args.intro_seconds is not None:
         data["intro_seconds"] = args.intro_seconds
     ass = args.output or args.json.with_name("score.ass")

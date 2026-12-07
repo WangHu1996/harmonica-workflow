@@ -1,9 +1,36 @@
 {
-  "duration": 9.51,
-  "beat_seconds": 0.3574,
-  "source_shift": 0,
+  "format_version": "v1.0",
+  "title": "sarabande",
   "calibrated": false,
   "calibrated_phrases": [],
+  "duration": 9.51,
+  "beat_seconds": 0.3574,
+  "meter": 4.0,
+  "source_shift": 0,
+  "original": "..\\original.flac",
+  "backing": "..\\original.flac",
+  "intro_seconds": 0.43,
+  "beat_phase": 0.013989,
+  "rhythm_zero": 0.014,
+  "common_offset_seconds": 0.0,
+  "layout": {
+    "placement": "center",
+    "font_size": 60,
+    "y": 873,
+    "row_gap": 103,
+    "accidental_scale": 0.65,
+    "badge": false
+  },
+  "auto_inputs": {
+    "files": [
+      "4d40262ea9024e32a6b43c6c065c831907890110e0043947f332b1e63d14dacf",
+      "b50048216bd5d122ebe465c6cf9b5d08547debed4797b17ca58ad15d1a26bc47",
+      "b50048216bd5d122ebe465c6cf9b5d08547debed4797b17ca58ad15d1a26bc47",
+      null
+    ],
+    "bpm": null,
+    "source_shift": null
+  },
   "notes": [
     {
       "pitch": 69,
@@ -185,31 +212,5 @@
       "beat_start": 24.0,
       "beats": 2.0
     }
-  ],
-  "beat_phase": 0.013989,
-  "rhythm_zero": 0.014,
-  "meter": 4.0,
-  "common_offset_seconds": 0.0,
-  "auto_inputs": {
-    "files": [
-      "4d40262ea9024e32a6b43c6c065c831907890110e0043947f332b1e63d14dacf",
-      "b50048216bd5d122ebe465c6cf9b5d08547debed4797b17ca58ad15d1a26bc47",
-      "b50048216bd5d122ebe465c6cf9b5d08547debed4797b17ca58ad15d1a26bc47",
-      null
-    ],
-    "bpm": null,
-    "source_shift": null
-  },
-  "layout": {
-    "placement": "center",
-    "font_size": 60,
-    "y": 873,
-    "row_gap": 103,
-    "accidental_scale": 0.65,
-    "badge": false
-  },
-  "title": "sarabande",
-  "intro_seconds": 0.43,
-  "backing": "..\\original.flac",
-  "original": "..\\original.flac"
+  ]
 }

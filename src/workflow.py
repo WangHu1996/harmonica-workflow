@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from pitch_only import align_recordings
-from project import calibration_state, compact_project
+from project import calibration_state, compact_project, order_project, read_project
 from subtitles import badge_event, make_ass, video
 
 
@@ -173,6 +173,10 @@ def write_json(path, value):
         stream.write("\n")
 
 
+def write_project(path, data):
+    write_json(path, order_project(data))
+
+
 def write_binary(path, payload):
     with atomic_output(path, "wb") as stream:
         stream.write(payload)
@@ -197,7 +201,7 @@ def export_notes_csv(doc):
     """把磁盘上最新保存的工程导出成同目录的 CSV。"""
     target = doc.with_suffix(".csv")
     with project_lock(doc.parent):
-        data = json.loads(doc.read_text(encoding="utf-8-sig"))
+        data = read_project(doc)
         write_binary(target, notes_csv_bytes(data))
     return target
 
@@ -213,11 +217,11 @@ def save_calibrated_project(doc, data):
     except FileNotFoundError:
         previous = None
     if previous == payload:
-        write_json(doc, data)
+        write_project(doc, data)
         return
     write_binary(target, payload)
     try:
-        write_json(doc, data)
+        write_project(doc, data)
     except (OSError, ValueError, TypeError):
         if previous is None:
             target.unlink(missing_ok=True)
@@ -284,9 +288,9 @@ def _generate(args, inputs, out):
     saved = doc.exists()
     migrated = False
     if saved:
-        stored = json.loads(doc.read_text(encoding="utf-8-sig"))
+        stored = read_project(doc)
         data = compact_project(stored)
-        migrated = data != stored
+        migrated = data != stored or tuple(data) != tuple(stored)
         protected = data.get("timing_edited") or data["calibrated_phrases"]
         if args.reanalyze and ("auto_inputs" not in data or protected):
             raise ValueError("Keep the edited timing: choose a new --out for fresh analysis.")
@@ -338,7 +342,7 @@ def _generate(args, inputs, out):
     body += badge_event(data, data["duration"] + float(data.get("intro_seconds") or 0))
     _progress(78, '字幕已生成')
     if not reuse or moved or migrated:
-        write_json(doc, compact_project(data))
+        write_project(doc, compact_project(data))
     ass.write_text(body, encoding="utf-8-sig")
     # 自动工程也导出与成片音轨同零点的 MIDI；有参考谱时按谱面拍位写精确时值。
     from review_audio import project_midi_bytes

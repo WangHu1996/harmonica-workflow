@@ -10,6 +10,10 @@ from pathlib import Path
 from alignment import ffmpeg
 
 
+SCORE_FONT = Path(__file__).with_name("fonts") / "NotoSansCJKsc-Regular.otf"
+ASS_FILTER = "ass=score.ass:fontsdir=fonts"
+
+
 # ASS 的逻辑画布是 1920×1080；下面的字幕坐标、描边宽度与字号都以这套坐标为基准。
 HEADER = """[Script Info]
 ScriptType: v4.00+
@@ -20,7 +24,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Notes,Arial,80,&H00F5F0E8,&H00F5F0E8,&H00332119,&H88000000,-1,0,0,0,100,100,0,0,1,3,0,5,0,0,0,1
+Style: Notes,Noto Sans CJK SC,80,&H00F5F0E8,&H00F5F0E8,&H00332119,&H88000000,-1,0,0,0,100,100,0,0,1,3,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -363,6 +367,15 @@ def _run_with_progress(cmd, total, progress, cwd):
         raise RuntimeError(f"FFmpeg 渲染失败：{error[-400:]}")
 
 
+def _stage_ass(ass, work):
+    # FFmpeg 在临时目录中使用相对路径，避免盘符、中文和空格进入滤镜表达式。
+    folder = Path(work)
+    fonts = folder / "fonts"
+    fonts.mkdir()
+    shutil.copyfile(SCORE_FONT, fonts / SCORE_FONT.name)
+    shutil.copyfile(ass, folder / "score.ass")
+
+
 def video(ass, backing, output, duration, background=None, intro=0, alpha=False,
           preview=False, background_video=None, png=False, size="1920x1080", fps=30,
           fit="cover", progress=None):
@@ -371,12 +384,12 @@ def video(ass, backing, output, duration, background=None, intro=0, alpha=False,
     width, height = (int(v) for v in str(size).lower().split("x"))
     rate = int(fps)
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
-        shutil.copyfile(ass, Path(work) / "score.ass")
+        _stage_ass(ass, work)
         if alpha or preview or png:
             # 纯谱子通道：透明画布上只画字，不混音；母版用 ProRes 4444，预览用 VP9。
             # libass 在透明画布上只写 RGB、不写 alpha；先画在黑底上，再用亮度做遮罩得到真正的 alpha。
             source = ["-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r={rate}"]
-            graph = ("[0:v]ass=score.ass,split[base][matte];"
+            graph = (f"[0:v]{ASS_FILTER},split[base][matte];"
                      "[matte]format=gray,lutyuv=y='min(val*4,255)'[alpha];"
                      "[base][alpha]alphamerge[out]")
             if png:
@@ -410,18 +423,18 @@ def video(ass, backing, output, duration, background=None, intro=0, alpha=False,
         if background_video:
             # 动态背景：循环播放素材，缩放补边后与字幕合成。
             picture = ["-stream_loop", "-1", "-i", str(Path(background_video).resolve())]
-            filters = _fit_chain(fit, width, height) + ",format=yuv420p,ass=score.ass"
+            filters = _fit_chain(fit, width, height) + f",format=yuv420p,{ASS_FILTER}"
         elif background:
             source = background
             if _fit_name(fit) == "tile":
                 source = _tile_image(background, width, height, work)
-                filters = f"scale={width}:{height},setsar=1,format=yuv420p,ass=score.ass"
+                filters = f"scale={width}:{height},setsar=1,format=yuv420p,{ASS_FILTER}"
             else:
-                filters = _fit_chain(fit, width, height) + ",format=yuv420p,ass=score.ass"
+                filters = _fit_chain(fit, width, height) + f",format=yuv420p,{ASS_FILTER}"
             picture = ["-loop", "1", "-framerate", "30", "-i", str(source.resolve())]
         else:
             picture = ["-f", "lavfi", "-i", f"color=c=0x192631:s={width}x{height}:r={rate}"]
-            filters = "ass=score.ass"
+            filters = ASS_FILTER
         # 片头静音通过移动音频时间戳并从零补齐来实现；视频总长同时加上 intro，音画使用同一偏移。
         delay = ["-af", f"asetpts=PTS-STARTPTS+{intro:.6f}/TB,aresample=first_pts=0"] if intro else []
         _run_with_progress([ffmpeg(), "-v", "error", "-nostdin", "-y", *picture, "-i", "backing.wav",
@@ -440,22 +453,22 @@ def preview(ass, output, time, background=None, background_video=None, size="192
     width, height = (int(v) for v in str(size).lower().split("x"))
     output = output.resolve()
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
-        shutil.copyfile(ass, Path(work) / "score.ass")
+        _stage_ass(ass, work)
         if background_video:
             source = ["-ss", f"{time:.3f}", "-copyts", "-i", str(Path(background_video).resolve())]
-            filters = _fit_chain(fit, width, height) + ",ass=score.ass"
+            filters = _fit_chain(fit, width, height) + f",{ASS_FILTER}"
         elif background:
             picture = background
             if _fit_name(fit) == "tile":
                 picture = _tile_image(background, width, height, work)
-                filters = f"scale={width}:{height},setsar=1,ass=score.ass"
+                filters = f"scale={width}:{height},setsar=1,{ASS_FILTER}"
             else:
-                filters = _fit_chain(fit, width, height) + ",ass=score.ass"
+                filters = _fit_chain(fit, width, height) + f",{ASS_FILTER}"
             source = ["-itsoffset", f"{time:.3f}", "-loop", "1", "-framerate", "30", "-i",
                       str(picture.resolve())]
         else:
             source = ["-itsoffset", f"{time:.3f}", "-f", "lavfi", "-i", f"color=c=0x192631:s={size}:r=30"]
-            filters = "ass=score.ass"
+            filters = ASS_FILTER
         subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", *source, "-vf", filters,
                         "-frames:v", "1", "preview.png"], cwd=work, check=True)
         (Path(work) / "preview.png").replace(output)
@@ -474,5 +487,5 @@ def badge_event(data, end_seconds):
     text = " · ".join(part for part in parts if part)
     seconds = max(0.0, float(end_seconds))
     stamp = f"{int(seconds // 3600)}:{int(seconds % 3600 // 60):02d}:{seconds % 60:05.2f}"
-    return (f"Dialogue: 0,0:00:00.00,{stamp},Default,,0,0,0,,"
-            f"{{\\an7\\pos(40,40)\\fs34\\c&HFFFFFF&\\bord2}}{text}\n")
+    return (f"Dialogue: 0,0:00:00.00,{stamp},Notes,,0,0,0,,"
+            f"{{\\an7\\pos(40,40)\\fs34\\b0\\c&HFFFFFF&\\bord2}}{text}\n")

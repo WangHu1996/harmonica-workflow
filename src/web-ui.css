@@ -1,4 +1,4 @@
-:root{font-family:"Instrument Sans","Microsoft YaHei",sans-serif;color:#243141;background:#f4f3ee;accent-color:#244f63}
+:root{font-family:"Instrument Sans",system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:#243141;background:#f4f3ee;accent-color:#244f63}
 *{box-sizing:border-box}
 .page-nav{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid #d6ddd9;border-radius:8px;background:#fff}
 .page-nav a{padding:.4em .75em;border-radius:5px;color:#244f63;text-decoration:none;white-space:nowrap}

@@ -10,12 +10,12 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from project import calibration_state, compact_note, compact_project, notes_by_phrase
+from project import calibration_state, compact_note, compact_project, notes_by_phrase, read_project
 from local_web import LocalHandler
 from review_audio import (DEFAULT_MIDI_PROGRAM, MIDI_TONES, audio_for_review, midi_bytes,
                           playback_grid, standard_midi, wav_bytes)
 from subtitles import make_ass
-from workflow import project_lock, save_calibrated_project, write_json
+from workflow import project_lock, save_calibrated_project, write_json, write_project
 
 
 MIXER_TRACKS = ("original", "backing", "midi", "click")
@@ -166,7 +166,7 @@ def practice_score(data):
 
 def build_handler(project, original_override=None, *, studio=False):
     doc = (project / "notes.json" if project.is_dir() else project).resolve()
-    initial = json.loads(doc.read_text(encoding="utf-8-sig"))
+    initial = read_project(doc)
     target = (doc.parent / initial["backing"]).resolve()
     original = (original_override or doc.parent / initial.get("original", initial["backing"])).resolve()
     # 保存需要本次会话的 token，以及页面读入工程时的文件版本。
@@ -315,7 +315,7 @@ def build_handler(project, original_override=None, *, studio=False):
                     if midi_updated:
                         save_calibrated_project(doc, data)
                     else:
-                        write_json(doc, data)
+                        write_project(doc, data)
                     revision = hashlib.sha256(doc.read_bytes()).hexdigest()
                 self.send_json(200, dict(revision=revision, calibrated=data["calibrated"], midi_updated=midi_updated,
                                          calibrated_phrases=data["calibrated_phrases"], has_midi=midi_file.is_file()))

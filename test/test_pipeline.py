@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -34,7 +35,7 @@ class PipelineSmokeTest(unittest.TestCase):
             self.assertGreaterEqual(f1(predicted, reference, tolerance=.05), .90)
             self.assertGreaterEqual(f1(predicted, reference, check_end=True, tolerance=.10), .85)
 
-            self.assertTrue((out / "notes.json").is_file())
+            self.assertEqual(json.loads((out / "notes.json").read_text(encoding="utf-8"))["format_version"], "v1.0")
             self.assertTrue((out / "run.log").is_file())
             self.assertTrue(list(out.glob("* 简谱.pdf")))
             self.assertTrue(list(out.glob("* 简谱_*.png")))

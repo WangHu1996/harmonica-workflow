@@ -3,12 +3,13 @@
 The rhythm uses the same `beat_start`/`beats` fields as the video and MIDI, so the printed
 sheet matches what is heard. Output is one PNG per A4 page, drawn with Pillow.
 """
-import json
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from subtitles import value_marks
+from project import read_project
+from subtitles import SCORE_FONT, value_marks
 
 PAGE = (1240, 1754)          # A4 at 150 dpi
 MARGIN = 84
@@ -16,28 +17,15 @@ EM = 54                      # digit size in pixels
 SMALL = 24
 TITLE = 44
 
-FONTS = (
-    r"C:\Windows\Fonts\msyh.ttc",
-    r"C:\Windows\Fonts\simhei.ttf",
-    r"C:\Windows\Fonts\simsun.ttc",
-    r"C:\Windows\Fonts\arial.ttf",
-)
-
-
+@lru_cache(maxsize=16)
 def font(size):
-    for path in FONTS:
-        if Path(path).is_file():
-            try:
-                return ImageFont.truetype(path, size)
-            except OSError:
-                continue
-    return ImageFont.load_default()
+    return ImageFont.truetype(str(SCORE_FONT), size)
 
 
 def label(note):
     raw = str(note.get("label", "")).strip("()（）[]【】")
     digit = next((c for c in raw if c in "1234567"), "0")
-    # 系统字体不一定含 ♯/♭，谱面统一用 ASCII 的 # / b，避免显示成方框。
+    # 升降号沿用紧凑谱的 # / b。
     acc = "#" if any(c in raw for c in "#♯") else "b" if any(c in raw for c in "b♭") else ""
     degrees = (0, 2, 4, 5, 7, 9, 11)
     pitch = int(note.get("pitch", 60))
@@ -195,7 +183,7 @@ def draw_line(draw, bars, bar_numbers, left, y, em):
 
 def render_file(json_path, out_dir=None, title=None, pdf=False):
     path = Path(json_path)
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    data = read_project(path)
     title = title or data.get("title") or path.parent.parent.name
     pages = render(data, out_dir or path.parent, title)
     if pdf and pages:

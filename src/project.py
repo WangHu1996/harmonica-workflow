@@ -7,12 +7,14 @@ from itertools import groupby
 from pathlib import Path
 
 LAST_FILE = Path(__file__).resolve().parent.parent / ".last.json"
-PROJECT_FIELDS = frozenset({
-    "notes", "original", "backing", "background", "title", "duration", "intro_seconds", "layout",
-    "source_shift", "auto_inputs", "beat_seconds", "beat_phase", "rhythm_zero", "meter",
+FORMAT_VERSION = "v1.0"
+PROJECT_FIELDS = (
+    "format_version", "title", "calibrated", "calibrated_phrases",
+    "duration", "beat_seconds", "meter", "source_shift", "midi_program",
+    "original", "backing", "background", "intro_seconds", "beat_phase", "rhythm_zero",
     "common_offset_seconds", "original_to_backing_map", "review_sync_seconds",
-    "calibrated", "calibrated_phrases", "timing_edited", "midi_program",
-})
+    "timing_edited", "layout", "auto_inputs", "notes",
+)
 NOTE_FIELDS = frozenset({"pitch", "label", "phrase", "start", "end", "beat_start", "beats", "backing_pitch"})
 LAYOUT_FIELDS = frozenset({"placement", "font_size", "x", "y", "row_gap", "accidental_scale", "badge"})
 
@@ -37,6 +39,23 @@ def notes_path(out):
     return Path(out) / "notes.json"
 
 
+def validate_format(data):
+    if not isinstance(data, dict):
+        raise ValueError("notes.json 的顶层必须是 JSON 对象。")
+    version = data.get("format_version", FORMAT_VERSION)
+    if version != FORMAT_VERSION:
+        raise ValueError(f"不支持 notes.json 格式版本 {version!r}，当前支持 {FORMAT_VERSION}。")
+    return data
+
+
+def read_project(path):
+    return validate_format(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+
+
+def order_project(data):
+    return {key: data[key] for key in PROJECT_FIELDS if key in data}
+
+
 def notes_by_phrase(notes):
     return {phrase: list(group) for phrase, group in groupby(notes, key=lambda n: n.get("phrase", 1))}
 
@@ -58,7 +77,9 @@ def compact_note(note):
 
 def compact_project(data):
     """只保存当前工作流读取的工程和音符字段。"""
-    result = {key: value for key, value in data.items() if key in PROJECT_FIELDS and value is not None}
+    validate_format(data)
+    result = {key: data[key] for key in PROJECT_FIELDS if data.get(key) is not None}
+    result["format_version"] = FORMAT_VERSION
     notes = [compact_note(note) for note in data.get("notes", [])]
     result["notes"] = notes
     if isinstance(result.get("layout"), dict):
@@ -81,12 +102,12 @@ def compact_project(data):
             next_id += 1
         seen.add(phrase)
     result.update(calibrated_phrases=sorted(confirmed), calibrated=overall)
-    return result
+    return order_project(result)
 
 
 def read_calibration(out):
     try:
-        data = json.loads(notes_path(out).read_text(encoding="utf-8-sig"))
+        data = read_project(notes_path(out))
         _, ready, calibrated = calibration_state(data)
         return calibrated, ready
     except (OSError, ValueError, TypeError):
@@ -99,21 +120,21 @@ def read_calibrated(out):
 
 def set_calibrated(out, value):
     """只在全曲乐句都已确认时允许标记整体校准。"""
-    from workflow import project_lock, save_calibrated_project, write_json
+    from workflow import project_lock, save_calibrated_project, write_project
 
     path = notes_path(out)
     if not path.is_file():
         return False
     try:
         with project_lock(path.parent):
-            data = compact_project(json.loads(path.read_text(encoding="utf-8-sig")))
+            data = compact_project(read_project(path))
             if value and not calibration_state(data)[1]:
                 return False
             data["calibrated"] = bool(value)
             if value:
                 save_calibrated_project(path, data)
             else:
-                write_json(path, data)
+                write_project(path, data)
     except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
         return False
     return True

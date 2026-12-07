@@ -66,7 +66,7 @@ def detect_project(folder):
             options["original"] = options["backing"] = str(audio[0])
     if (out / "notes.json").is_file():
         try:
-            saved = json.loads((out / "notes.json").read_text(encoding="utf-8-sig"))
+            saved = project.read_project(out / "notes.json")
             for key in ("original", "backing", "background"):
                 if saved.get(key) and (out / saved[key]).is_file():
                     options[key] = str((out / saved[key]).resolve())
@@ -251,7 +251,7 @@ class Studio:
                                   background_video=Path(background).suffix.lower() in workflow.VIDEOS,
                                   no_video=True, **{k: v for k, v in settings.items() if k != "channel"})
         if doc.is_file():
-            inputs = json.loads(doc.read_text(encoding="utf-8-sig")).get("auto_inputs") or {}
+            inputs = project.read_project(doc).get("auto_inputs") or {}
             for key in ("bpm", "source_shift"):
                 if inputs.get(key) is not None:
                     argv.extend(["--" + key.replace("_", "-"), str(inputs[key])])
@@ -275,7 +275,7 @@ class Studio:
         from subtitles import badge_event, make_ass, preview, video
 
         doc = project.notes_path(out)
-        data = json.loads(doc.read_text(encoding="utf-8-sig"))
+        data = project.read_project(doc)
         title = workflow._slug(fields["title"] or data.get("title") or out.parent.name)
         duration, intro = data["duration"], data.get("intro_seconds", 0.)
         root = Path(fields["folder"] or out.parent).expanduser()

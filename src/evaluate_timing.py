@@ -1,14 +1,13 @@
 """用完成校准的歌曲留一验证。默认只读工程，显式 --save-profile 才写统计文件。"""
 from copy import deepcopy
 import io
-import json
 from types import SimpleNamespace
 
 import mido
 import numpy as np
 
 from pitch_only import align_recordings
-from project import calibration_state
+from project import calibration_state, read_project
 from quantize import quantize
 from review_audio import midi_bytes
 from rhythm_prior import apply_profile, fit_profile
@@ -53,7 +52,7 @@ def export(data):
 def samples(folder):
     result = []
     for doc in sorted(folder.glob("*/自动出谱/notes.json")):
-        data = json.loads(doc.read_text(encoding="utf-8-sig"))
+        data = read_project(doc)
         if not calibration_state(data)[2]:
             continue
         gold = midi_notes(doc.with_name("melody.mid").read_bytes())
