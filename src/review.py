@@ -2,13 +2,14 @@
 import hashlib
 import json
 import math
+import re
 import secrets
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from project import compact_note, compact_project, notes_by_phrase
+from project import calibration_state, compact_note, compact_project, notes_by_phrase
 from review_audio import (DEFAULT_MIDI_PROGRAM, MIDI_TONES, audio_for_review, midi_bytes,
                           playback_grid, standard_midi, wav_bytes)
 from subtitles import make_ass
@@ -143,7 +144,25 @@ def apply_calibration(data, request, previous_notes, grid_changed):
         data["timing_edited"] = True
 
 
-def serve(project, no_browser, original_override=None):
+def practice_score(data):
+    """从校准工程的 MIDI 时间表取出练习事件。"""
+    beat = data.get("beat_seconds", .5)
+    events = standard_midi(data, 60 / beat, data.get("beat_phase", 0.))["events"]
+    phrases = {}
+    for note, event in zip(data["notes"], events):
+        key = re.search(r"[1-7]", note["label"])
+        if key and event["end"] > event["start"]:
+            phrases.setdefault(note["phrase"], []).append(dict(
+                start=event["start"], end=event["end"], pitch=event["pitch"], key=int(key[0]), label=note["label"]))
+    for notes in phrases.values():
+        start = notes[0]["start"]
+        for note in notes:
+            note["start"] -= start
+            note["end"] -= start
+    return [dict(id=phrase, notes=notes) for phrase, notes in phrases.items()]
+
+
+def serve(project, no_browser, original_override=None, *, practice=False):
     doc = (project / "notes.json" if project.is_dir() else project).resolve()
     initial = json.loads(doc.read_text(encoding="utf-8-sig"))
     target = (doc.parent / initial["backing"]).resolve()
@@ -151,14 +170,20 @@ def serve(project, no_browser, original_override=None):
     # 保存需要本次会话的 token，以及页面读入工程时的文件版本。
     token = secrets.token_urlsafe(24)
     lock = threading.Lock()
-    page = Path(__file__).with_name("review.html").read_bytes()
-    controls = Path(__file__).with_name("review.js").read_bytes()
+    static = {route: (Path(__file__).with_name(name).read_bytes(), mime) for route, name, mime in (
+        ("/", "review.html", "text/html; charset=utf-8"),
+        ("/practice", "practice.html", "text/html; charset=utf-8"),
+        ("/review.js", "review.js", "text/javascript; charset=utf-8"),
+        ("/practice.js", "practice.js", "text/javascript; charset=utf-8"),
+        ("/midi-sample.js", "midi-sample.js", "text/javascript; charset=utf-8"),
+    )}
     soundtrack, reference, origin, kind = audio_for_review(initial, original, target)
     initial_grid = playback_grid(initial, soundtrack)
     audio = {"/soundtrack": wav_bytes(soundtrack)}
     if reference is not None:
         audio["/original"] = wav_bytes(reference)
     mixer_settings = doc.with_name("review-mixer.json")
+    midi_file = doc.with_name("melody.mid")
     tones = [dict(program=program, label=label, sustain=sustain) for program, label, sustain in MIDI_TONES]
     tone_programs = {tone["program"] for tone in tones}
     tone_folder = Path(__file__).with_name("midi_tones")
@@ -199,10 +224,9 @@ def serve(project, no_browser, original_override=None):
         def do_GET(self):
             if self.headers.get("Host") != host:
                 return self.send_error(403)
-            if self.path == "/":
-                return self.reply(200, "text/html; charset=utf-8", page)
-            if self.path == "/review.js":
-                return self.reply(200, "text/javascript; charset=utf-8", controls)
+            if self.path in static:
+                body, mime = static[self.path]
+                return self.reply(200, mime, body)
             if self.path in audio:
                 return self.reply(200, "audio/wav", audio[self.path])
             if self.path in tone_assets:
@@ -215,7 +239,23 @@ def serve(project, no_browser, original_override=None):
                 project_data = compact_project(json.loads(raw.decode("utf-8-sig")))
                 return self.send_json(200, dict(project=project_data, grid=project_grid(project_data), origin=origin, alignment=kind,
                                       mixer=read_mixer(), midi_tones=tones, default_midi_program=DEFAULT_MIDI_PROGRAM,
+                                      has_midi=midi_file.is_file(),
                                       revision=hashlib.sha256(raw).hexdigest(), token=token))
+            if self.path == "/practice-score":
+                try:
+                    with lock, project_lock(doc.parent):
+                        raw = doc.read_bytes()
+                        data = compact_project(json.loads(raw.decode("utf-8-sig")))
+                        if not midi_file.is_file() or not calibration_state(data)[2]:
+                            return self.send_json(409, {"error": "请先生成 MIDI 并确认整曲已校准。"})
+                        phrases = practice_score(data)
+                    program = data.get("midi_program", DEFAULT_MIDI_PROGRAM)
+                    tone = next((tone for tone in tones if tone["program"] == program), tones[0])
+                    return self.send_json(200, dict(phrases=phrases, beat=data.get("beat_seconds", .5), tone=tone,
+                                                  title=data.get("title") or original.stem,
+                                                  revision=hashlib.sha256(raw).hexdigest()))
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    return self.send_json(400, {"error": str(exc)})
             self.send_error(404)
 
         def do_POST(self):
@@ -271,7 +311,7 @@ def serve(project, no_browser, original_override=None):
                         write_json(doc, data)
                     revision = hashlib.sha256(doc.read_bytes()).hexdigest()
                 self.send_json(200, dict(revision=revision, calibrated=data["calibrated"], midi_updated=midi_updated,
-                                         calibrated_phrases=data["calibrated_phrases"]))
+                                         calibrated_phrases=data["calibrated_phrases"], has_midi=midi_file.is_file()))
             except (ValueError, KeyError, TypeError, OSError, IndexError) as exc:
                 self.send_json(400, {"error": str(exc)})
 
@@ -284,7 +324,7 @@ def serve(project, no_browser, original_override=None):
         url = f"http://{host}/"
         print(f"{url}  (Ctrl+C to close)", flush=True)
         if not no_browser:
-            webbrowser.open(url)
+            webbrowser.open(url + ("practice" if practice else ""))
         try:
             server.serve_forever()
         except KeyboardInterrupt:

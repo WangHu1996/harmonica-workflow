@@ -102,7 +102,7 @@ def main():
         return workflow.run(args)
     if args.action == "review":
         from review import serve
-        return serve(args.project, args.no_browser, args.original)
+        return serve(args.project, args.no_browser, args.original, practice=args.practice)
     if args.action == "jianpu":
         from jianpu import render_file
         source = args.project if args.project.suffix.lower() == ".json" else args.project / "notes.json"

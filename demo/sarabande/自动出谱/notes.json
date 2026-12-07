@@ -2,8 +2,11 @@
   "duration": 9.51,
   "beat_seconds": 0.3574,
   "source_shift": 0,
-  "calibrated": false,
-  "calibrated_phrases": [],
+  "calibrated": true,
+  "calibrated_phrases": [
+    1,
+    2
+  ],
   "notes": [
     {
       "pitch": 69,
@@ -211,5 +214,6 @@
   "title": "sarabande",
   "intro_seconds": 0.43,
   "backing": "..\\original.flac",
-  "original": "..\\original.flac"
+  "original": "..\\original.flac",
+  "review_sync_seconds": 0
 }

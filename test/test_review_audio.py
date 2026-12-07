@@ -13,6 +13,22 @@ from review_audio import DEFAULT_MIDI_PROGRAM, MIDI_LENGTHS, PPQ, _warp, midi_by
 
 
 class ReviewAudioTests(unittest.TestCase):
+    def test_practice_uses_midi_pitches_and_time_relative_to_each_phrase(self):
+        from review import practice_score
+
+        data = {"duration": 4., "beat_seconds": .5, "rhythm_zero": .25, "notes": [
+            {"phrase": 2, "pitch": 66, "backing_pitch": 68, "label": "#4", "beat_start": 1., "beats": .5},
+            {"phrase": 2, "pitch": 72, "label": "[1]", "beat_start": 2., "beats": 1.},
+            {"phrase": 7, "pitch": 67, "label": "5", "beat_start": 5., "beats": 1.},
+        ]}
+        self.assertEqual(practice_score(data), [
+            {"id": 2, "notes": [
+                {"start": 0., "end": .25, "pitch": 68, "key": 4, "label": "#4"},
+                {"start": .5, "end": 1., "pitch": 72, "key": 1, "label": "[1]"},
+            ]},
+            {"id": 7, "notes": [{"start": 0., "end": .5, "pitch": 67, "key": 5, "label": "5"}]},
+        ])
+
     def test_midi_keeps_backing_zero_and_grid(self):
         # 参考拍在 0.2 秒，第一音是该拍之前的弱起。第二音带有少许时间抖动。
         data = {"duration":2., "notes": [

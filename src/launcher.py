@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 from types import SimpleNamespace
 
@@ -211,8 +212,9 @@ def start(initial=""):
         has_project = (out / "notes.json").is_file()
         for kind in ("midi", "video"):
             actions[kind].configure(state="normal" if root_ok else "disabled")
-        for kind in ("csv", "jianpu", "jianpu_pdf", "review", "alpha"):
+        for kind in ("csv", "jianpu", "jianpu_pdf", "alpha"):
             actions[kind].configure(state="normal" if has_project else "disabled")
+        sync_page_buttons(out, project.read_calibrated(out))
         preview_btn.configure(state="normal" if has_project else "disabled")
         export_btn.configure(state="normal" if has_project else "disabled")
         take_ok = bool(record.get().strip()) and Path(record.get()).expanduser().is_file()
@@ -226,10 +228,17 @@ def start(initial=""):
         for key, button in open_map.items():
             button.configure(state="normal" if exists[key] else "disabled")
 
+    def sync_page_buttons(out, calibrated):
+        available = (out / "notes.json").is_file() and (out / "melody.mid").is_file()
+        actions["review"].configure(state="normal" if available else "disabled")
+        actions["practice"].configure(state="normal" if available and calibrated else "disabled")
+        page_hint.set("请先生成 MIDI" if not available else "确认整曲已校准后可练习" if not calibrated else "选一句开始练习")
+
     def refresh_badges():
         out = resolve_out()
         calib, ready = project.read_calibration(out)
         if not busy():
+            sync_page_buttons(out, calib)
             calib_on.configure(state="normal" if ready and not calib else "disabled")
             calib_off.configure(state="normal" if calib else "disabled")
         name = song_name()
@@ -300,21 +309,35 @@ def start(initial=""):
             kind = "video"
         nonlocal workers
         root = Path(folder.get()).expanduser().resolve()
-        if not folder.get() or not root.is_dir():
+        if kind not in ("review", "practice") and (not folder.get() or not root.is_dir()):
             status.set("请先选择歌曲文件夹。")
             return
-        if kind == "review":
-            # 每次点击都重开一个校时服务：页面能拿到最新的 html/js，服务自己会弹出浏览器。
+        page_mode = kind if kind in ("review", "practice") else None
+        out = resolve_out()
+        if busy():
+            status.set("已有任务在运行，请等它结束。")
+            return
+        if page_mode:
+            if not (out / "notes.json").is_file() or not (out / "melody.mid").is_file():
+                status.set("请先生成 MIDI。")
+                return
+            if page_mode == "practice" and not project.read_calibrated(out):
+                status.set("请先确认整曲已校准。")
+                return
             running = workers.get("review")
             if running is not None and running.poll() is None:
+                if review_target.get("review") == str(out):
+                    url = review_url.get("review")
+                    if url:
+                        webbrowser.open(url + ("practice" if page_mode == "practice" else ""))
+                    else:
+                        status.set("正在启动本地页面…")
+                    return
                 running.terminate()
                 workers.pop("review", None)
                 review_url.pop("review", None)
-        elif busy():
-            status.set("已有任务在运行，请等它结束。")
-            return
-        out = resolve_out()
-        if kind in ("review", "jianpu") and not (out / "notes.json").is_file():
+            kind = "review"
+        if kind == "jianpu" and not (out / "notes.json").is_file():
             status.set("请先生成一次动态谱（MIDI）或视频。")
             return
         if kind == "video" and (out / "score.mp4").is_file():
@@ -417,6 +440,8 @@ def start(initial=""):
                           "--fps", fps_opt.get(), "--size", size_opt.get()]
         else:
             argv = exe + ["review", str(out)]
+            if page_mode == "practice":
+                argv.append("--practice")
         out.mkdir(parents=True, exist_ok=True)
         if export_next[0] and kind == "video":
             picked = []
@@ -451,7 +476,7 @@ def start(initial=""):
                     "record": "正在生成录音视频…",
                     "preview": "正在渲染样式预览…",
                     "export": "正在进行一键导出…",
-                    "review": "正在打开本地校时页…"}[kind])
+                    "review": "正在打开乐句练习…" if page_mode == "practice" else "正在打开 MIDI 校准…"}[kind])
         if kind != "review":
             for button in gen_buttons:
                 button.configure(state="disabled")
@@ -465,7 +490,7 @@ def start(initial=""):
 
         def read_output():
             for line in proc.stdout:
-                if "http://127.0.0.1:" in line and kind == "review":
+                if line.startswith("http://127.0.0.1:") and kind == "review" and workers.get(kind) is proc:
                     review_url["review"] = line.split()[0]
                 events.put(("log", line))
             events.put(("exit", (kind, proc.wait())))
@@ -484,9 +509,20 @@ def start(initial=""):
     titles = {"midi": "MIDI", "calibrated": "校准", "jianpu": "简谱",
               "video": "伴奏视频", "recording": "录音视频", "alpha": "字幕通道"}
 
+    ttk.Style().configure("Big.TButton", font=("Microsoft YaHei UI", 11, "bold"), padding=(20, 8))
+    page_row = ttk.Frame(stages)
+    page_row.grid(row=0, column=0, sticky="w", pady=(4, 9))
+    page_hint = tk.StringVar()
+    for kind, label in (("review", "校准 MIDI"), ("practice", "乐句练习")):
+        button = ttk.Button(page_row, text=label, command=lambda kind=kind: launch(kind), style="Big.TButton", state="disabled")
+        button.pack(side="left", padx=(0, 8))
+        actions[kind] = button
+        gen_buttons.append(button)
+    ttk.Label(page_row, textvariable=page_hint).pack(side="left", padx=(4, 0))
+
     def stage_row(key):
         frame = ttk.Frame(stages)
-        frame.grid(row=order.index(key), column=0, sticky="w", pady=1)
+        frame.grid(row=order.index(key)+1, column=0, sticky="w", pady=1)
         lamp = tk.Label(frame, text="○ " + titles[key], width=11, anchor="w")
         lamp.pack(side="left")
         badge_marks[key] = lamp
@@ -506,7 +542,7 @@ def start(initial=""):
 
     # 排版参数：去掉样式选择，只留字号/帧率/分辨率。
     row_style = ttk.Frame(stages)
-    row_style.grid(row=6, column=0, sticky="w", pady=(6, 0))
+    row_style.grid(row=7, column=0, sticky="w", pady=(6, 0))
     ttk.Label(row_style, text="字号").pack(side="left")
     ttk.Combobox(row_style, textvariable=font_size, values=("48", "52", "56", "60", "64", "72", "80"),
                  state="readonly", width=4).pack(side="left", padx=(2, 10))
@@ -520,7 +556,7 @@ def start(initial=""):
 
     # 背景铺满 / 角标 / 样式预览 单独一行。
     row_fit = ttk.Frame(stages)
-    row_fit.grid(row=7, column=0, sticky="w", pady=(4, 0))
+    row_fit.grid(row=8, column=0, sticky="w", pady=(4, 0))
     ttk.Label(row_fit, text="铺满").pack(side="left")
     ttk.Combobox(row_fit, textvariable=fit_opt,
                  values=("铺满（裁切）", "完整（黑边）", "拉伸", "模糊铺底", "平铺"),
@@ -530,8 +566,7 @@ def start(initial=""):
 
     # 一键导出放在最下面，按钮放大。
     row_export = ttk.Frame(stages)
-    row_export.grid(row=8, column=0, sticky="w", pady=(10, 4))
-    ttk.Style().configure("Big.TButton", font=("Microsoft YaHei UI", 11, "bold"), padding=(20, 8))
+    row_export.grid(row=9, column=0, sticky="w", pady=(10, 4))
     open_map["out"] = make(row_export, "打开输出目录",
                            lambda: open_path(resolve_out(), "输出目录还不存在，请先生成一次。"))
     open_map["song"] = make(row_export, "打开歌曲目录",
@@ -545,7 +580,6 @@ def start(initial=""):
     gen_buttons.append(export_btn)
 
     row2 = stage_row("calibrated")
-    make(row2, "试听与校时", lambda: launch("review"), "review")
     calib_on = make(row2, "确认已校准", lambda: set_calibrated(True))
     calib_off = make(row2, "取消已校准", lambda: set_calibrated(False))
 

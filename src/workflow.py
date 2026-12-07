@@ -92,6 +92,7 @@ def register(commands):
     review.add_argument("project", type=Path, help="output folder or notes.json")
     review.add_argument("--original", type=Path, help="reference recording for an older project without an original path")
     review.add_argument("--no-browser", action="store_true", help="print the local URL without opening it")
+    review.add_argument("--practice", action="store_true", help="open the keyboard practice page")
 
 
 # 候选文件数量有歧义或缺文件时，提示使用者用对应参数指定。

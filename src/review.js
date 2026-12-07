@@ -8,7 +8,7 @@ const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const message = text => { el('status').textContent = text; };
 const PITCH_NAMES = ['C','C♯','D','E♭','E','F','F♯','G','G♯','A','B♭','B'];
 
-let data, token, revision, alignment, origin, buffers, context, grid, savedGrid;
+let data, token, revision, alignment, origin, buffers, context, grid, savedGrid, hasMidi;
 let ranges = [], row = 0, selected = 0, confirmed, calibrated, baseline, history = [], rowOf = [];
 let picked = new Set();
 let structureDirty = false;
@@ -129,6 +129,13 @@ function updateCalib() {
   el('calibState').textContent = calibrated ? '整曲已校准' : '整曲未校准';
   el('calibOn').disabled = locked || calibrated || !ranges.length || count !== ranges.length;
   el('calibOff').disabled = locked || !calibrated;
+  const canPractice = calibrated && hasMidi && !locked;
+  for (const id of ['practiceTab', 'practicePhrase']) {
+    const link = el(id);
+    link.setAttribute('aria-disabled', String(!canPractice));
+    if (canPractice) link.href = `/practice#phrase=${data.notes[ranges[row][0]].phrase}`;
+    else link.removeAttribute('href');
+  }
 }
 
 function showMidiLength() {
@@ -744,36 +751,6 @@ function loadMidiTone(program) {
   return midiSamples.get(program);
 }
 
-function playMidiSample(nodes, buffer, sustain, pitch, start, duration, elapsed, speed) {
-  // 一个文件包含 C1 至 C8 的八个两秒采样。用最近的采样移调，减小音色失真。
-  const octave = clamp(Math.round((pitch-24)/12), 0, 7);
-  const sampleStart = 2*octave, sampleEnd = sampleStart+2;
-  const loopStart = .65, loopEnd = 1.65;
-  const ratio = 2**((pitch-(24+12*octave))/12);
-  const playbackRate = ratio*speed;
-  let offset = elapsed*ratio;
-  if (sustain && offset >= loopEnd) offset = loopStart + (offset-loopStart)%(loopEnd-loopStart);
-  if (!sustain) duration = Math.min(duration, (sampleEnd-sampleStart-offset)/playbackRate);
-  if (duration <= .001) return;
-  const sample = context.createBufferSource(), gain = context.createGain();
-  sample.buffer = buffer;
-  sample.playbackRate.value = playbackRate;
-  sample.loop = sustain;
-  if (sustain) {
-    sample.loopStart = sampleStart + loopStart;
-    sample.loopEnd = sampleStart + loopEnd;
-  }
-  const end = start+duration;
-  gain.gain.setValueAtTime(0, start);
-  gain.gain.linearRampToValueAtTime(.86, start+Math.min(.006,duration/4));
-  gain.gain.setValueAtTime(.86, end-Math.min(.04,duration/3));
-  gain.gain.linearRampToValueAtTime(0, end);
-  sample.connect(gain).connect(mixer.midi);
-  sample.start(start, sampleStart+offset);
-  sample.stop(end);
-  nodes.push(sample);
-}
-
 async function play(start, end) {
   stop();
   // 自由视图下开始播放或「播放本句」时回到乐句视图，避免播放头跑出当前窗口。
@@ -815,7 +792,8 @@ async function play(start, end) {
         if (right <= left) continue;
         const p = useOriginal ? n.pitch - (data.backing_shift || 0) : n.pitch;
         const at = clock+(left-start)/rate, len = (right-left)/rate;
-        playMidiSample(nodes, tone, sustain, p, at, len, left-n.start, rate);
+        const voice = startMidiSample(context, mixer.midi, tone, sustain, p, at, len, left-n.start, rate);
+        if (voice) nodes.push(voice.source);
       }
     }
     if (el('click').checked) {
@@ -1182,6 +1160,7 @@ async function saveOrExport(path, overall) {
       const result = await response.json();
       revision = result.revision;
       calibrated = result.calibrated;
+      hasMidi = result.has_midi;
       confirmed = new Set(result.calibrated_phrases);
       structureDirty = false;
       baseline = capture();
@@ -1523,7 +1502,7 @@ async function loadAudio(path) {
 
 async function main() {
   const info = await (await fetch('/project')).json();
-  ({project:data,token,revision,alignment,origin} = info);
+  ({project:data,token,revision,alignment,origin,has_midi:hasMidi} = info);
   grid = info.grid;
   savedGrid = {...grid};
   calibrated = data.calibrated;
@@ -1551,7 +1530,8 @@ async function main() {
   el('seek').max = timelineEnd();
   el('workspace').disabled = false;
   bind();
-  choose(0);
+  const phrase = Number(new URLSearchParams(location.hash.slice(1)).get('phrase'));
+  choose(Math.max(0, data.notes.findIndex(n => n.phrase === phrase)));
 }
 
 main().catch(error => message(error.message));
