@@ -164,7 +164,8 @@ python -m unittest discover -s test -p test_pipeline.py -v
 
 ## 依赖
 
-- Python 3.9+，`numpy`、`scipy`、`mido`、`Pillow`、`onnxruntime`、`basic-pitch`（`pip install -r requirements.txt`）
+- Python 3.9+，`numpy`、`scipy`、`mido`、`Pillow`、`onnxruntime`（`pip install -r requirements.txt`）
+- 旋律分析用的 Basic Pitch ONNX 模型随仓库分发，由 ONNX Runtime 在本机离线推理。 [模型来源、校验值和许可证](src/audio/models/basic_pitch/README.md)
 - FFmpeg（需要 libass 与 libx264），`run.cmd` 会在常见安装路径里找，也可以用 `FFMPEG` 环境变量指定
 - 简谱 PNG/PDF、字幕预览和视频使用仓库随附的 Noto Sans CJK SC，Windows、macOS 和 Linux 共用同一份字体。把 `score.ass` 单独交给其他软件时，可把字体一并提供给该软件。 [字体来源和许可证](src/exports/fonts/README.md)
 

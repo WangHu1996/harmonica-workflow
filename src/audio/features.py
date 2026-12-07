@@ -4,13 +4,16 @@ These three functions are used by auto_align (tempo/shift search), pitch_only (b
 and review_audio (playback grid). They live here so the timing pipeline no longer depends
 on the audio-to-score transcription module.
 """
-from importlib import metadata
+from pathlib import Path
 
 import numpy as np
 from scipy import signal
 
 from .alignment import RATE
 from .pitch_only import STEP
+
+
+BASIC_PITCH_MODEL = Path(__file__).resolve().parent / "models" / "basic_pitch" / "nmp.onnx"
 
 
 def difference_audio(original, backing, offset):
@@ -38,11 +41,13 @@ def difference_audio(original, backing, offset):
 def model_features(wave, times):
     import onnxruntime as ort
 
-    # 读取已安装的 Basic Pitch ONNX 文件，默认 CPU 推理。输入从 16 kHz 重采样至模型的 22.05 kHz。
-    model = metadata.distribution("basic-pitch").locate_file("basic_pitch/saved_models/icassp_2022/nmp.onnx")
+    if not BASIC_PITCH_MODEL.is_file():
+        raise ValueError(f"找不到随程序分发的 Basic Pitch 模型：{BASIC_PITCH_MODEL}")
+
+    # 使用仓库附带的模型在 CPU 上推理。输入从 16 kHz 重采样至模型的 22.05 kHz。
     options = ort.SessionOptions()
     options.intra_op_num_threads = 3
-    session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(BASIC_PITCH_MODEL), options, providers=["CPUExecutionProvider"])
     audio = signal.resample_poly(wave, 441, 320).astype(np.float32)
     # 每个推理窗仅保留中间 142 帧。滑窗的步长按模型的 256 采样点帧移计算，避免拼接误差随曲长累积。
     count, pad, hop = 43844, 15 * 256, 142 * 256
