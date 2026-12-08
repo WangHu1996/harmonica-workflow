@@ -6,9 +6,11 @@ const keys = [];
 const tones = new Map(), attempts = new Map();
 const keyLetters = 'SDFGHJKL';
 const keyPitches = [60, 62, 64, 65, 67, 69, 71, 72];
+const keyColors = ['#ff929f', '#ffba75', '#ffe27d', '#b9df77', '#6fdcba', '#7ccfff', '#a7b3ff', '#e8a6f5'];
 const timingGrades = ['Perfect', 'Good', 'Normal'];
 const headWindows = [35, 80, 150];
 const tailWindows = [90, 150, 220];
+const tapBeats = 1;
 const headWeight = 80, tailWeight = 20, extraPenalty = 5;
 const maximumScore = 1_000_000;
 const judgementValues = {Perfect: 1, Good: .75, Normal: .5, Miss: 0};
@@ -78,7 +80,8 @@ function judgeHead(run, index, grade, detail) {
   grading.counts[grade]++;
   grading.combo = grade === 'Miss' ? 0 : grading.combo+1;
   grading.maxCombo = Math.max(grading.combo, grading.maxCombo);
-  grading.points += headWeight*judgementValues[grade];
+  const weight = run.notes[index].hold ? headWeight : headWeight+tailWeight;
+  grading.points += weight*judgementValues[grade];
   feedback(run, 'head', grade, run.notes[index].key, detail);
   renderLiveScore(grading);
 }
@@ -122,7 +125,11 @@ function chooseRange(wantedEnd = el('lastPhrase').value) {
     // 各句起点都来自伴奏时间轴。以首句为零后保留后续乐句原有的间隔。
     const notes = range.flatMap(phrase => {
       const offset = phrase.start-start;
-      return phrase.notes.map(note => ({...note, start:note.start+offset, end:note.end+offset}));
+      return phrase.notes.map(note => ({
+        ...note, start:note.start+offset, end:note.end+offset,
+        // 用谱面拍长分类，降速练习时同一个音仍然是点按或长按。
+        hold: note.end-note.start > score.beat*tapBeats + 1e-6
+      }));
     });
     chart = {key:`${id}:${last}`, first:id, last, start, end:duration(notes), notes};
     const hash = new URLSearchParams({phrase:id});
@@ -305,9 +312,10 @@ function press(key, eventTime) {
     feedback(run, 'head', 'Miss', key, '多按');
     renderLiveScore(run.grading);
   }
-  const pitch = run.chart.notes[hit]?.pitch ?? sameKey?.pitch ?? keyPitches[key-1];
+  const target = run.notes[hit];
+  const pitch = target?.pitch ?? sameKey?.pitch ?? keyPitches[key-1];
   const voice = startMidiVoice(audio, output, run.tone, run.sample, pitch, audio.currentTime, Infinity, 0, run.speed);
-  const played = {key, pitch, label:run.chart.notes[hit]?.label ?? String(key), start:time, end:time, hit};
+  const played = {key, pitch, label:target?.label ?? String(key), start:time, end:time, hit, hold:target?.hold};
   run.recorded.push(played);
   run.held.set(key, {played, voice});
   keys[key-1].setAttribute('aria-pressed', 'true');
@@ -320,7 +328,7 @@ function release(key, eventTime, scoreRelease = true) {
   held.voice?.release();
   run.held.delete(key);
   keys[key-1].setAttribute('aria-pressed', 'false');
-  if (scoreRelease && !held.tailJudged && held.played.hit >= 0) {
+  if (scoreRelease && !held.tailJudged && held.played.hold) {
     const delta = (held.played.end-run.notes[held.played.hit].end)*1000/run.speed;
     judgeTail(run, held, timingGrade(delta, tailWindows), timingDetail(delta));
   }
@@ -350,7 +358,7 @@ function step() {
   if (game.mode === 'practice') {
     missOverdueHeads(game, time);
     for (const held of game.held.values()) {
-      if (held.tailJudged || held.played.hit < 0) continue;
+      if (held.tailJudged || !held.played.hold) continue;
       const delta = (time-game.notes[held.played.hit].end)*1000/game.speed;
       if (delta > tailWindows.at(-1)) judgeTail(game, held, 'Miss', '松键过晚');
     }
@@ -399,15 +407,25 @@ function draw() {
   paint.save();
   paint.beginPath(); paint.rect(0,0,width,line+7); paint.clip();
   for (const [i,note] of (game?.notes ?? chart?.notes ?? []).entries()) {
-    const bottom = line-(note.start-time)*scale, top = line-(note.end-time)*scale;
+    const bottom = line-(note.start-time)*scale;
+    const length = Math.max(3, (note.end-note.start)*scale);
+    const height = note.hold ? length : Math.min(20, length);
+    const top = bottom-height;
     if (bottom < 0 || top > line+7) continue;
-    const x = (note.key-1)*lane+6;
-    paint.fillStyle = judgementColors[game?.grading?.heads[i]] ?? '#80cdbb';
-    paint.fillRect(x, top, Math.max(2,lane-12), Math.max(3,bottom-top));
-    if (bottom-top > 15) {
+    const x = (note.key-1)*lane+6, blockWidth = Math.max(2,lane-12);
+    const grade = game?.grading?.heads[i];
+    paint.globalAlpha = grade === 'Miss' ? .45 : 1;
+    paint.fillStyle = keyColors[note.key-1];
+    paint.fillRect(x, top, blockWidth, height);
+    if (note.hold) {
+      paint.fillStyle = '#eff5f4';
+      paint.fillRect(x, top, blockWidth, 2);
+    }
+    if (height > 15) {
       paint.fillStyle = '#112d36'; paint.font = 'bold 13px sans-serif'; paint.textAlign = 'center';
       paint.fillText(note.label, x+(lane-12)/2, bottom-4, Math.max(1,lane-16));
     }
+    paint.globalAlpha = 1;
   }
   paint.restore();
   paint.fillStyle = '#f4d47a'; paint.fillRect(0,line,width,2);
@@ -420,11 +438,13 @@ function drawComparison() {
   const left = 82, start = Math.min(0, last.notes[0]?.start ?? 0);
   const end = Math.max(duration(last.notes), target.end, .1);
   const x = t => left + (t-start)*(width-left-8)/(end-start);
-  for (const [label, notes, top, color] of [['基准',target.notes,15,'#244f63'], ['我的演奏',last.notes,52,'#35786d']]) {
+  for (const [label, notes, top] of [['基准',target.notes,15], ['我的演奏',last.notes,52]]) {
     paint.font = '13px sans-serif'; paint.fillStyle = '#24434f';
     paint.fillText(label,9,top+15);
-    paint.fillStyle = color;
-    for (const note of notes) paint.fillRect(x(note.start),top,Math.max(2,x(note.end)-x(note.start)),20);
+    for (const note of notes) {
+      paint.fillStyle = keyColors[note.key-1];
+      paint.fillRect(x(note.start),top,Math.max(2,x(note.end)-x(note.start)),20);
+    }
   }
   paint.fillStyle = '#617a84'; paint.fillRect(x(0),7,1,72);
   if (game && game.mode !== 'practice') {
@@ -453,12 +473,15 @@ function renderResult() {
     const onset = (note.start-reference.start)*1000/last.speed;
     const offset = (note.end-reference.end)*1000/last.speed;
     if (Math.abs(onset) > headWindows[0]) issues.push([Math.abs(onset), `第 ${note.hit+1} 音起音偏${timingDetail(onset)}。`]);
-    if (Math.abs(offset) > tailWindows[0]) issues.push([Math.abs(offset), `第 ${note.hit+1} 音松键偏${timingDetail(offset)}。`]);
+    if (reference.hold && Math.abs(offset) > tailWindows[0]) {
+      issues.push([Math.abs(offset), `第 ${note.hit+1} 音松键偏${timingDetail(offset)}。`]);
+    }
   }
   if (missed) suggestions.push(`有 ${missed} 个音未命中，可先听基准，或降速再练。`);
   suggestions.push(...issues.sort((a,b) => b[0]-a[0]).slice(0,4).map(issue => issue[1]));
   if (extra) suggestions.push(`有 ${extra} 次额外按键，留意数字和落块到线的时机。`);
-  if (!suggestions.length) suggestions.push('起音和松键都在 PERFECT 范围内。');
+  if (!suggestions.length) suggestions.push(target.some(note => note.hold)
+    ? '起音和长音松键都在 PERFECT 范围内。' : '起音都在 PERFECT 范围内。');
   el('suggestions').replaceChildren(...suggestions.map(text => {
     const item = document.createElement('li'); item.textContent = text; return item;
   }));
@@ -469,6 +492,7 @@ for (let key = 1; key <= keyLetters.length; key++) {
   const button = document.createElement('button');
   const letter = keyLetters[key-1], degree = key === 8 ? '1̇' : String(key);
   button.textContent = `${letter} · ${degree}`;
+  button.style.setProperty('--key-color', keyColors[key-1]);
   button.setAttribute('aria-label', `${letter} 键，${key === 8 ? '高音 1' : degree}`);
   button.disabled = true;
   button.setAttribute('aria-pressed', 'false');
@@ -501,6 +525,7 @@ el('reference').onclick = () => start('reference');
 el('replay').onclick = () => start('replay');
 el('stop').onclick = () => stop();
 el('timingRules').textContent = `PERFECT / GOOD / NORMAL 的误差上限，起音为 ${headWindows.join(' / ')} ms，收音为 ${tailWindows.join(' / ')} ms。` +
-  `起音占 ${headWeight}%，收音占 ${tailWeight}%。漏按和多按会中断连击，每次多按扣一个音满分的 ${extraPenalty}%。`;
+  `${tapBeats} 拍及以内只判起音，超过 ${tapBeats} 拍时起音占 ${headWeight}%，松键占 ${tailWeight}%。` +
+  `漏按和多按会中断连击，每次多按扣一个音满分的 ${extraPenalty}%。`;
 new ResizeObserver(() => { draw(); drawComparison(); }).observe(canvas);
 loadScore().then(() => status('选好起始乐句、结束乐句和速度，开始练习。')).catch(error => status(error.message));

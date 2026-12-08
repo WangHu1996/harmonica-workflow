@@ -121,11 +121,12 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button[hidden],label[hidden]{di
     <button id="applyBeats">采用拍位与时值</button></div>
     <div class="bar"><button id="shiftLeft">早一格</button><button id="shiftRight">晚一格</button></div>
     <div class="bar"><label>插入音高 <input id="newPitch" size="6" placeholder="5 / #4 / (6"
-           title="要插入的音高：1-7，可加 # 或 b，(6 表示低八度，[1 表示高八度"></label>
+           title="输入谱面音高，试听沿用本句移调。可用 # 或 b，(6 表示低八度，[1 表示高八度"></label>
     <button id="insertNote" title="在播放头处插入这个音高">插入音符</button>
     <span class="sep">选中音高调整</span>
     <button id="pitchDown" title="降半音">♭</button><button id="pitchUp" title="升半音">♯</button>
-    <button id="octDown" title="降八度">−8</button><button id="octUp" title="升八度">+8</button></div>
+    <button id="octDown" title="降八度">−8</button><button id="octUp" title="升八度">+8</button>
+    <label>同音记法 <select id="noteSpelling" title="只更改当前音的简谱写法，保留试听音高和时值"></select></label></div>
     <div class="bar">编辑 <button id="deleteSel" title="删除选中的音（Shift/Ctrl 点选多个）">删除所选</button>
     <button id="duplicateSel" title="把选中的音复制到本句后面（需要后面有空拍）">复制所选到后面</button></div>
   </div>

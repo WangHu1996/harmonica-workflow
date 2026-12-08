@@ -28,8 +28,8 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
 [data-judgement=Miss]{--judgement-color:#ff9da6}
 #fallingNotes{display:block;width:100%;height:324px;outline-offset:-3px}
 .keys{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;padding:0 4px 4px}
-.keys button{touch-action:none;user-select:none;min-width:0;padding-inline:0;border-color:#526975;background:#243e48;color:#e5eeee;font-weight:650;font-variant-numeric:tabular-nums}
-.keys button[aria-pressed=true]{background:#85d9c4;color:#102e36;border-color:#85d9c4}
+.keys button{touch-action:none;user-select:none;min-width:0;padding-inline:0;border-color:#526975;background:#243e48;color:var(--key-color);font-weight:650;font-variant-numeric:tabular-nums}
+.keys button[aria-pressed=true]{background:var(--key-color);color:#102e36;border-color:var(--key-color)}
 .backing-volume{display:inline-flex;align-items:center;gap:6px}
 .backing-volume input{width:7em;accent-color:#244f63}
 .backing-volume output{min-width:3em;text-align:right;font-variant-numeric:tabular-nums}
@@ -63,7 +63,7 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
     </label>
     <button id="begin" class="strong" disabled>开始练习</button><button id="reference" disabled>听基准</button><button id="stop" disabled>停止</button>
   </div>
-  <p class="muted help">音块到线时按下 S D F G H J K L 中对应的键，音块划过后松开。L 对应高音 1。</p>
+  <p class="muted help">音块到线时按对应键。短块点按，长块的白色尾端到线时松键。L 对应高音 1。</p>
   <div class="game">
     <div class="game-hud">
       <span>实时分数 <output id="liveScore" aria-label="实时分数" aria-live="off">0</output></span>

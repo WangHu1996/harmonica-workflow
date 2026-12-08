@@ -31,7 +31,7 @@
           </div>
           <label for="out">输出目录</label>
           <div class="path">
-            <input id="out" placeholder="默认使用歌曲目录下的「自动出谱」" spellcheck="false">
+            <input id="out" placeholder="默认使用已有工程目录" spellcheck="false">
             <button data-browse="out">选择…</button><button id="applyOut">应用</button>
           </div>
           <label for="title">歌名</label>
@@ -50,6 +50,7 @@
           <label for="record">演奏录音</label>
           <div class="path"><input id="record" spellcheck="false"><button data-browse="record">选择…</button></div>
         </fieldset>
+        <p id="scoreWarning" class="error" role="status" hidden></p>
       </section>
       <section>
         <div class="section-heading">
@@ -84,8 +85,12 @@
         <h2>导出内容</h2>
         <fieldset id="exportTasks" disabled>
           <div class="export-row">
-            <label class="check"><input type="checkbox" value="sheet" name="export" checked> 简谱</label>
-            <div class="actions"><button data-job="sheet_png" disabled>导出 PNG</button><button data-job="sheet" disabled>导出 PDF</button></div>
+            <label class="check"><input type="checkbox" value="sheet" name="export" checked> 简谱 PDF</label>
+            <button data-job="sheet" disabled>导出 PDF</button>
+          </div>
+          <div class="export-row">
+            <label class="check"><input type="checkbox" value="sheet_png" name="export"> 简谱图片</label>
+            <button data-job="sheet_png" disabled>导出 PNG</button>
           </div>
           <div class="export-row">
             <label class="check"><input type="checkbox" value="video" name="export" checked> 伴奏视频</label>

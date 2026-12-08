@@ -11,9 +11,9 @@ from pathlib import Path
 
 from audio.review_audio import audio_for_review, playback_grid, wav_bytes
 from core.project import calibration_state, compact_note, compact_project, notes_by_phrase, read_project
-from core.workflow import project_lock, save_midi_project, write_json, write_project
+from core.workflow import project_lock, project_media, save_midi_project, write_json, write_project
 from exports.jianpu import label as score_label
-from exports.midi import MIDI_TONES, midi_bytes, standard_midi
+from exports.midi import MIDI_LENGTHS, MIDI_SUBDIVISION, MIDI_TONES, midi_bytes, standard_midi
 from exports.subtitles import make_ass
 
 from .local_web import STATIC_DIR, LocalHandler
@@ -66,7 +66,7 @@ def apply_edits(data, changes):
         zero, beat = data.get("rhythm_zero"), data.get("beat_seconds")
         if zero is not None and beat:
             n["beat_start"] = round((start-zero)/beat, 6)
-            n["beats"] = round((end-start)/beat, 6)
+            n["beats"] = score_beats(end-start, beat)
     validate_notes(data)
 
 
@@ -78,6 +78,16 @@ def validate_notes(data):
             raise ValueError(f"第 {idx} 个音与相邻音重叠或超出音频范围")
         prior = n["end"]
     make_ass(data, max(2.4, 3*data.get("beat_seconds", .5)), 160)
+
+
+def score_beats(seconds, beat):
+    # 起止秒数各舍入到四位小数。贴住下一音时，容许一个存储单位的误差。
+    duration = seconds / beat
+    steps = round(duration * MIDI_SUBDIVISION)
+    standard = steps / MIDI_SUBDIVISION
+    if steps in MIDI_LENGTHS and abs(seconds - standard * beat) <= .0001 + 1e-9:
+        return standard
+    return round(duration, 6)
 
 
 def apply_structure(data, notes):
@@ -111,7 +121,7 @@ def apply_structure(data, notes):
         if zero is not None and beat:
             old = previous.get((item["start"], item["end"]), {})
             item["beat_start"] = old.get("beat_start", round((item["start"]-zero)/beat, 6))
-            item["beats"] = old.get("beats", round((item["end"]-item["start"])/beat, 6))
+            item["beats"] = old.get("beats", score_beats(item["end"]-item["start"], beat))
         keep.append(item)
     data["notes"] = keep
     validate_notes(data)
@@ -132,7 +142,10 @@ def apply_calibration(data, request, previous_notes, grid_changed):
     previous, current = notes_by_phrase(previous_notes), notes_by_phrase(data["notes"])
     changed = set(previous) | set(current)
     if not grid_changed:
-        changed = {phrase for phrase in changed if previous.get(phrase) != current.get(phrase)}
+        # 同音记法只影响谱面显示，保留该句及整曲的确认状态。
+        changed = {phrase for phrase in changed
+                   if [dict(n, label=None) for n in previous.get(phrase, ())]
+                   != [dict(n, label=None) for n in current.get(phrase, ())]}
     confirmed = request.get("calibrated_phrases", sorted(set(data["calibrated_phrases"]) - changed))
     if not isinstance(confirmed, list) or any(type(p) is not int or p not in current for p in confirmed):
         raise ValueError("确认列表中含有无效的乐句。")
@@ -145,7 +158,8 @@ def apply_calibration(data, request, previous_notes, grid_changed):
     if overall and not ready:
         raise ValueError("请先确认所有乐句，再确认整曲已校准。")
     data.update(calibrated_phrases=sorted(confirmed), calibrated=overall)
-    if edited:
+    # 记法也是人工修改，避免下一次自动分析覆盖。
+    if edited or previous != current:
         data["timing_edited"] = True
 
 
@@ -171,11 +185,12 @@ def practice_score(data):
     return result
 
 
-def build_handler(project, original_override=None, *, studio=False):
+def build_handler(project, original_override=None, *, studio=False, folder=None):
     doc = (project / "notes.json" if project.is_dir() else project).resolve()
     initial = read_project(doc)
-    target = (doc.parent / initial["backing"]).resolve()
-    original = (original_override or doc.parent / initial.get("original", initial["backing"])).resolve()
+    media = project_media(doc, initial, folder)
+    target = media.get("backing")
+    original = original_override.resolve() if original_override else media.get("original")
     # 保存需要本次会话的 token，以及页面读入工程时的文件版本。
     token = secrets.token_urlsafe(24)
     lock = threading.RLock()
@@ -197,6 +212,8 @@ def build_handler(project, original_override=None, *, studio=False):
         nonlocal audio
         with lock:
             if audio is None:
+                if not target or not original:
+                    raise ValueError("在歌曲目录中找不到校准所需的原曲或伴奏。")
                 soundtrack, reference, origin, kind = audio_for_review(initial, original, target)
                 tracks = {"/soundtrack": wav_bytes(soundtrack)}
                 if reference is not None:
@@ -250,6 +267,7 @@ def build_handler(project, original_override=None, *, studio=False):
                     _, _, origin, kind = review_audio()
                     raw = doc.read_bytes()
                     project_data = compact_project(json.loads(raw.decode("utf-8-sig")))
+                    project_data.update(original=str(original), backing=str(target))
                     return self.send_json(200, dict(project=project_data, grid=project_grid(project_data), origin=origin, alignment=kind,
                                           mixer=read_mixer(), midi_tones=tones, default_midi_program=HARMONICA_SYNTH,
                                           has_midi=midi_file.is_file(),
@@ -267,9 +285,9 @@ def build_handler(project, original_override=None, *, studio=False):
                     program = data.get("midi_program", HARMONICA_SYNTH)
                     return self.send_json(200, dict(phrases=phrases, beat=data.get("beat_seconds", .5),
                                                   midi_tones=tones, midi_program=program,
-                                                  has_backing=target.is_file(),
+                                                  has_backing=bool(target and target.is_file()),
                                                   backing_level=read_mixer().get("backing", 65),
-                                                  title=data.get("title") or original.stem,
+                                                  title=data.get("title") or (original.stem if original else doc.parent.name),
                                                   revision=hashlib.sha256(raw).hexdigest()))
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     return self.send_json(400, {"error": str(exc)})

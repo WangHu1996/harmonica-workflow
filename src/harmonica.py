@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from core import workflow
-from core.project import read_project
+from core.project import read_project, source_dir
 from exports.subtitles import badge_event, make_ass, video
 
 
@@ -90,9 +90,7 @@ def main():
                       if args.badge else data)
         body += badge_event(badge_data, data["duration"] + float(data.get("intro_seconds") or 0))
         ass.write_text(body, encoding="utf-8-sig")
-        picture = args.background_video or args.background
-        if not picture and data.get("background"):
-            picture = args.json.parent / data["background"]
+        picture = args.background_video or args.background or workflow.project_media(args.json, data).get("background")
         is_video = args.background_video is not None or (
             picture is not None and picture.suffix.lower() in workflow.VIDEOS)
         moment = args.time if args.time is not None else min(n["start"] for n in data["notes"]) + 1.0
@@ -126,7 +124,7 @@ def main():
     ass.parent.mkdir(parents=True, exist_ok=True)
     ass.write_text(body, encoding="utf-8-sig")
     print(ass.resolve())
-    title = data.get("title") or args.json.parent.parent.name
+    title = data.get("title") or source_dir(args.json).name
     intro = data.get("intro_seconds", 0)
     if args.alpha:
         master = ass.with_name(f"{title} 透明通道.mov")
@@ -141,12 +139,12 @@ def main():
         video(ass, None, folder, data["duration"], intro=intro, png=True, size=args.size, fps=args.fps)
         print(folder.resolve())
     if args.video:
-        asset_root = args.json.parent
-        backing = args.backing or (asset_root / data["backing"])
+        media = workflow.project_media(args.json, data)
+        backing = args.backing or media.get("backing")
+        if backing is None:
+            raise ValueError("找不到用于导出视频的伴奏，请用 --backing 指定。")
         mp4 = ass.with_suffix(".mp4")
-        background = args.background_video or args.background
-        if not background and data.get("background"):
-            background = asset_root / data["background"]
+        background = args.background_video or args.background or media.get("background")
         is_video = background is not None and background.suffix.lower() in workflow.VIDEOS
         video(ass, backing, mp4, data["duration"],
               None if is_video else background, intro,

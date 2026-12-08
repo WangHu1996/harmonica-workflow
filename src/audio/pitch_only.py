@@ -24,7 +24,11 @@ def read_compact(path):
     text = re.sub(r"1\s*[=＝]\s*[#♯b♭]?\s*[A-Ga-g][0-9]?", " ", text)
     # 括号栈保存配对符号与八度偏移。(67) 两个音都降八度；写在某个数字前的升降号只作用一次。
     brackets = {"(": (")", -1), "（": ("）", -1), "[": ("]", 1), "【": ("】", 1)}
+    whole_sharp = False
     for line_no, line in enumerate(text.splitlines(), 1):
+        if not notes and not whole_sharp and re.fullmatch(r"全程\s*[#♯＃]", line.strip()):
+            whole_sharp = True
+            continue
         current, stack, prefix, accidental = [], [], "", ""
         for c in line.strip():
             if c.isspace() or c == "|":
@@ -52,6 +56,14 @@ def read_compact(path):
         notes.extend(current)
     if not notes:
         raise ValueError("Empty pitch sequence.")
+    if whole_sharp:
+        # 把谱首的全局升半音换算成固定 1=C 的逐音写法，字幕和简谱也显示实际演奏的音高。
+        names = ("1", "#1", "2", "#2", "3", "4", "#4", "5", "#5", "6", "#6", "7")
+        for note in notes:
+            pitch = note["pitch"] + 1
+            octave, degree = divmod(pitch - 60, 12)
+            left, right = ("(", ")") if octave < 0 else ("[", "]")
+            note.update(pitch=pitch, label=left * abs(octave) + names[degree] + right * abs(octave))
     return notes
 
 

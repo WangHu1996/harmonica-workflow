@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from audio.pitch_only import read_compact
 from core import workflow
 from core.workflow import _assets
 
@@ -47,6 +48,19 @@ class WorkflowAssetTests(unittest.TestCase):
         score, original, backing, background = _assets(self.args())
         self.assertEqual(backing, original)
 
+    def test_compact_score_respects_grouped_and_nested_octaves(self):
+        score = self.root / "歌曲.txt"
+        score.write_text("(#66#6)22 （12（#6））[1]", encoding="utf-8")
+        self.assertEqual([note["pitch"] for note in read_compact(score)], [58, 57, 58, 62, 62, 48, 50, 46, 72])
+
+    def test_whole_sharp_applies_to_accidentals_and_octaves(self):
+        score = self.root / "歌曲.txt"
+        score.write_text("全程#\n\n3(6) b3 #4 [1]", encoding="utf-8")
+        notes = read_compact(score)
+        self.assertEqual([(n["pitch"], n["label"]) for n in notes],
+                         [(65, "4"), (58, "(#6)"), (64, "3"), (67, "5"), (73, "[#1]")])
+        self.assertEqual({n["phrase"] for n in notes}, {3})
+
     def test_guarded_midi_replacement_backs_up_existing_outputs_and_locks_calibrated(self):
         out = self.root / "自动出谱"
         out.mkdir()
@@ -74,12 +88,27 @@ class WorkflowAssetTests(unittest.TestCase):
             for name, content in original_assets.items():
                 self.assertEqual((backup / name).read_bytes(), content)
             self.assertTrue((out / "melody.mid").read_bytes().startswith(b"MThd"))
+
+            before = {name: (out / name).read_bytes() for name in original_assets}
+            sheet.write_text("5", encoding="utf-8")
+            corrected = dict(data, notes=[{**data["notes"][0], "pitch": 67, "label": "5"}])
+            refresh = self.args(out=out, midi_write="replace", bpm=None, source_shift=None,
+                                reanalyze=False, no_video=True)
+            with patch.object(workflow, "align_recordings", return_value=(corrected, .7)) as alignment:
+                workflow.run(refresh)
+            alignment.assert_called_once()
+            self.assertEqual(workflow.read_project(doc)["notes"][0]["pitch"], 67)
+            backups = set((out / "backups").iterdir())
+            updated_backup, = backups - {backup}
+            for name, content in before.items():
+                self.assertEqual((updated_backup / name).read_bytes(), content)
+
             workflow.write_project(doc, {**data, "calibrated": True, "calibrated_phrases": [1]})
             calibrated = doc.read_bytes()
             with self.assertRaisesRegex(ValueError, "已校准"):
                 workflow.run(args)
             self.assertEqual(doc.read_bytes(), calibrated)
-            self.assertEqual(list((out / "backups").iterdir()), [backup])
+            self.assertEqual(set((out / "backups").iterdir()), backups)
 
 
 if __name__ == "__main__":

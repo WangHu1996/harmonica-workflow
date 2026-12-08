@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
@@ -20,6 +19,7 @@ from .local_web import STATIC_DIR, LocalHandler
 
 
 FIELDS = ("folder", "out", "original", "score", "backing", "background", "record", "title")
+ASSET_FIELDS = ("score", "original", "backing", "record", "background")
 PICKERS = {
     "folder": ("选择歌曲目录", ()),
     "out": ("选择输出目录", ()),
@@ -29,9 +29,10 @@ PICKERS = {
     "record": ("选择演奏录音", workflow.AUDIO),
     "background": ("选择背景图或视频", workflow.IMAGES | workflow.VIDEOS),
 }
-EXPORTS = {"sheet", "video", "record", "alpha"}
-JOBS = EXPORTS | {"midi", "csv", "sheet_png", "preview", "export"}
+EXPORTS = {"sheet", "sheet_png", "video", "record", "alpha"}
+JOBS = EXPORTS | {"midi", "csv", "preview", "export"}
 APP_ROOT = Path(__file__).resolve().parents[2]
+RESOURCE_ROOT = Path(r"E:\harmonica-resource")
 DEFAULT_SETTINGS = dict(style="默认", font_size=60, size="1920x1080", fps=30, fit="cover",
                         badge=True, channel="png", score_font=DEFAULT_SCORE_FONT)
 
@@ -46,42 +47,34 @@ def detect_project(folder):
     """Leave ambiguous assets empty so the user can choose them in the page."""
     if not folder:
         raise ValueError("请输入歌曲目录。")
-    root = Path(folder).expanduser().resolve()
+    root = Path(folder).expanduser()
+    if not root.is_absolute() and not root.is_dir() and (RESOURCE_ROOT / root).is_dir():
+        root = RESOURCE_ROOT / root
+    root = root.resolve()
     if not root.is_dir():
         raise ValueError(f"找不到歌曲文件夹：{root}")
     options = {key: "" for key in FIELDS}
-    candidates = (root / "自动出谱", root / "out", root)
-    out = next((candidate for filename in ("notes.json", "melody.mid") for candidate in candidates
-                if (candidate / filename).is_file()), candidates[0])
-    if out == root and root.name in ("自动出谱", "out"):
-        root = root.parent
+    out = project.output_dir(root, "")
+    doc = project.notes_path(out)
+    if out == root:
+        root = project.source_dir(doc)
     options.update(folder=str(root), out=str(out), title=root.name)
     files = sorted(p for p in root.iterdir() if p.is_file())
-    takes = [p for p in files if p.suffix.lower() in workflow.AUDIO and
-             any(tag in p.stem.lower() for tag in ("录音", "record", "take", "演奏"))]
+    takes = workflow.recording_files(files)
     if takes:
         options["record"] = str(takes[0])
-    try:
-        sheet, original, backing, background = workflow._assets(SimpleNamespace(
-            folder=root, score=None, original=None, backing=None, background=None))
-        options.update(score=str(sheet), original=str(original), backing=str(backing), background=str(background or ""))
-    except ValueError:
-        texts = [p for p in files if p.suffix.lower() == ".txt"]
-        if len(texts) == 1:
-            options["score"] = str(texts[0])
-        audio = [p for p in files if p.suffix.lower() in workflow.AUDIO and p not in takes]
-        if len(audio) == 1:
-            options["original"] = options["backing"] = str(audio[0])
-    if (out / "notes.json").is_file():
+    texts = workflow.score_candidates(root, files)
+    if len(texts) == 1:
+        options["score"] = str(texts[0])
+    saved = {}
+    if doc.is_file():
         try:
-            saved = project.read_project(out / "notes.json")
-            for key in ("original", "backing", "background"):
-                if saved.get(key) and (out / saved[key]).is_file():
-                    options[key] = str((out / saved[key]).resolve())
-            if isinstance(saved.get("title"), str) and saved["title"]:
-                options["title"] = saved["title"]
-        except (OSError, ValueError, TypeError, AttributeError):
+            saved = project.read_project(doc)
+        except (OSError, ValueError):
             pass
+    options.update({key: str(path) for key, path in workflow.project_media(doc, saved, root).items()})
+    if isinstance(saved.get("title"), str) and saved["title"]:
+        options["title"] = saved["title"]
     return options
 
 
@@ -102,17 +95,18 @@ def browse(kind, directory):
 
 def picker_start(kind, value, song_folder):
     """返回选择窗口的初始目录和文件名。尚未创建的路径从最近存在的父目录开始。"""
-    song = Path(song_folder).expanduser() if song_folder else APP_ROOT
+    home = RESOURCE_ROOT if RESOURCE_ROOT.is_dir() else APP_ROOT
+    song = Path(song_folder).expanduser() if song_folder else home
     if value:
         path = Path(value).expanduser()
-        path = (APP_ROOT if kind == "folder" else song) / path
+        path = (home if kind == "folder" else song) / path
         path = path.resolve()
         if path.is_file() and path.suffix.lower() in PICKERS[kind][1]:
             return path.parent, path.name
         for candidate in (path, *path.parents):
             if candidate.is_dir():
                 return candidate, ""
-    return (song.resolve() if song.is_dir() else APP_ROOT), ""
+    return (song.resolve() if song.is_dir() else home), ""
 
 
 def pick_path(kind, value, song_folder):
@@ -194,6 +188,19 @@ class Studio:
         if value:
             return Path(self.fields["folder"] or ".").expanduser() / Path(value).expanduser()
 
+    def files(self):
+        out = self.out()
+        files = {f"out/{p.name}": p for p in artifact_paths(out) if p.resolve().parent == out} if out else {}
+        listed = {p.resolve() for p in files.values()}
+        for key in ASSET_FIELDS:
+            asset = self.asset(key)
+            if asset and asset.is_file():
+                path = asset.resolve()
+                if path not in listed:
+                    files[f"{key}/{path.name}"] = path
+                    listed.add(path)
+        return files
+
     def idle(self):
         if self.closing:
             raise ValueError("本地工作台正在停止。")
@@ -206,10 +213,9 @@ class Studio:
 
     def select(self, folder):
         self.idle()
-        folder = path_text(folder)
-        fields = detect_project(folder)
+        fields = detect_project(path_text(folder))
         self.update_fields(fields)
-        project.save_last(str(Path(folder).expanduser().resolve()))
+        project.save_last(fields["folder"])
 
     def update_fields(self, fields):
         self.idle()
@@ -219,8 +225,8 @@ class Studio:
             out = Path(updated["out"]).expanduser()
             updated["out"] = str((folder / out if folder and not out.is_absolute() else out).resolve())
         elif folder:
-            updated["out"] = str(folder.resolve() / "自动出谱")
-        if updated["out"] != self.fields["out"]:
+            updated["out"] = str(project.output_dir(folder.resolve(), ""))
+        if (updated["folder"], updated["out"]) != (self.fields["folder"], self.fields["out"]):
             self.session = secrets.token_urlsafe(12)
             self.editor = None
             self.job = None
@@ -232,16 +238,18 @@ class Studio:
         midi = bool(out and (out / "melody.mid").is_file())
         calibrated = ready and project.read_calibrated(out)
         url = f"/session/{self.session}/"
-        artifacts = artifact_paths(out) if out else []
-        preview = next((p for p in artifacts if p.name == "样式预览.png"), None)
+        files = self.files()
+        preview = files.get("out/样式预览.png")
         preview_url = f"/studio/preview?project={self.session}&v={preview.stat().st_mtime_ns}" if preview else None
         folder = Path(self.fields["folder"]).expanduser() if self.fields["folder"] else None
         record = self.asset("record")
         return dict(key=self.token, project_id=self.session, fields=self.fields.copy(), settings=self.settings.copy(),
                     score_fonts=available_score_fonts(), ready=ready,
+                    score_warning=workflow.score_title_warning(folder, self.asset("score"), self.asset("original"))
+                    if folder else "",
                     midi=midi, calibrated=calibrated, review=url if midi and ready else None,
                     practice=url+"practice" if midi and calibrated else None,
-                    files=[p.name for p in artifacts], preview=preview_url,
+                    files=[dict(id=key, name=path.name) for key, path in files.items()], preview=preview_url,
                     folder_exists=bool(folder and folder.is_dir()), out_exists=bool(out and out.is_dir()),
                     record_exists=bool(record and record.is_file()),
                     job=dict(self.job, logs=list(self.logs)) if self.job else None)
@@ -254,7 +262,8 @@ class Studio:
             raise ValueError("请先生成 MIDI。")
         if self.editor is None:
             from .review import build_handler
-            self.editor = build_handler(out, studio=True)
+            folder = Path(self.fields["folder"]) if self.fields["folder"] else None
+            self.editor = build_handler(out, studio=True, folder=folder)
         return self.editor
 
     def launch(self, kind, selected, replace=False):
@@ -354,6 +363,11 @@ class Studio:
         record = root / Path(fields["record"]).expanduser() if fields["record"] else None
         if "record" in tasks and (not record or not record.is_file()):
             raise ValueError("请先选择录音文件。")
+        backing = None
+        if "video" in tasks:
+            backing = workflow.project_media(doc, data, root).get("backing")
+            if backing is None:
+                raise ValueError("在歌曲目录中找不到用于导出视频的伴奏。")
         with tempfile.TemporaryDirectory(prefix="harmonica-render-") as temporary:
             ass = Path(temporary) / "score.ass"
             if any(task not in ("sheet", "sheet_png") for task in tasks):
@@ -388,7 +402,7 @@ class Studio:
                               preview=channel == "webm", **options)
                     else:
                         target = out / f"{title} {'录音' if task == 'record' else '伴奏'}视频.mp4"
-                        video(ass, record if task == "record" else out / data["backing"], target, duration,
+                        video(ass, record if task == "record" else backing, target, duration,
                               picture, background_video=background_video, fit=fit, **options)
                     outputs = [target]
                 with self.lock:
@@ -492,9 +506,8 @@ def serve(initial="", no_browser=False, *, desktop=False):
                         studio.idle()
                         if data.get("project_id") != studio.session:
                             raise ValueError("工程已切换，请从当前列表打开文件。")
-                        out = studio.out()
-                        path = next((p for p in artifact_paths(out) if p.name == data["name"]), None) if out else None
-                        if path is None or path.resolve().parent != out:
+                        path = studio.files().get(data["id"])
+                        if path is None:
                             raise ValueError("找不到此工程文件。")
                         open_local_path(path)
                     elif self.path == "/studio/quit":

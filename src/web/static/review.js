@@ -7,6 +7,7 @@ const round = t => Math.round(t * 10000) / 10000;
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const message = text => { el('status').textContent = text; };
 const PITCH_NAMES = ['C','C♯','D','E♭','E','F','F♯','G','G♯','A','B♭','B'];
+const DEGREE_SEMITONES = [0, 2, 4, 5, 7, 9, 11];
 
 let data, token, revision, alignment, origin, buffers, context, grid, savedGrid, hasMidi;
 let ranges = [], row = 0, selected = 0, confirmed, calibrated, baseline, history = [], rowOf = [];
@@ -30,6 +31,8 @@ let free = null;
 const mixer = {};
 // 拖动音符时长度只取这些标准时值（单位：拍），与 MIDI 导出的时值表一致。
 const DURATIONS = [0.125, 0.25, 0.375, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
+// 起止时间各保留四位小数。相邻拍点最多相差一个存储单位，吸附后仍贴住真实边界。
+const TIME_ROUNDING = .0001 + 1e-9;
 
 function setupMixer(levels) {
   const limiter = context.createDynamicsCompressor();
@@ -187,11 +190,20 @@ function gridTime(time) {
 function fitLength(seconds, space) {
   const beat = 60/grid.bpm;
   const wanted = seconds/beat;
-  const max = Math.max(.125, space/beat);
-  const fits = DURATIONS.filter(value => value <= max+1e-9);
-  const value = fits.length ? fits.reduce((best, v) => Math.abs(v-wanted) < Math.abs(best-wanted) ? v : best)
-                            : max;
-  return value*beat;
+  const fits = DURATIONS.filter(value => value*beat <= space+TIME_ROUNDING);
+  if (!fits.length) return space;
+  const value = fits.reduce((best, v) => Math.abs(v-wanted) < Math.abs(best-wanted) ? v : best);
+  return Math.min(space, value*beat);
+}
+
+function displayedBeatLength(note) {
+  const beat = 60/grid.bpm, length = note.end-note.start;
+  return DURATIONS.find(value => Math.abs(value*beat-length) <= TIME_ROUNDING) ?? round(length/beat);
+}
+
+function roundedEnd(time, limit) {
+  const end = round(time);
+  return end-limit <= TIME_ROUNDING ? Math.min(end, limit) : end;
 }
 
 function midiPitch(note) {
@@ -204,7 +216,9 @@ function pitchName(pitch) {
 
 function pitchDetails(note) {
   const pitch = midiPitch(note);
-  return pitchView ? ` · ${pitchName(pitch)}（MIDI ${pitch}）` : '';
+  if (!pitchView) return '';
+  const written = pitch === note.pitch ? '' : `谱面 ${pitchName(note.pitch)} · `;
+  return ` · ${written}试听 ${pitchName(pitch)}（MIDI ${pitch}）`;
 }
 
 function timeToX(time, view) {
@@ -219,18 +233,19 @@ function noteTop(note, view) {
   return view.lanes ? view.bar + (view.lanes.high - midiPitch(note))*view.lanes.step + 1 : view.bar;
 }
 
-function hitNote(x, y, view) {
+function hitNote(x, y, view, preferSelectedEdge = false) {
   if (x < view.gutter || y < view.bar || y > view.noteBottom) return -1;
   let exact = -1, near = -1, best = 6;
   for (const i of view.indices) {
     const n = data.notes[i];
     const top = noteTop(n, view);
     if (view.lanes && (y < top-1 || y >= top+view.barHeight+1)) continue;
+    if (preferSelectedEdge && i === selected && onNoteEdge(n, x, view)) return i;
     const x0 = timeToX(n.start, view), x1 = timeToX(n.end, view);
     if (x >= x0 && x <= x1) {
       // 相邻两音共享边界时取左边那个，这样拖右边缘改的是前一个音的时值。
       if (exact < 0) exact = i;
-    } else if (x >= x0-4 && x <= x1+4) {
+    } else if (x >= x0-4 && (x <= x1+4 || onNoteEdge(n, x, view))) {
       const distance = Math.abs(x-(x0+x1)/2);
       if (near < 0 || distance < best) { near = i; best = distance; }
     }
@@ -238,11 +253,12 @@ function hitNote(x, y, view) {
   return exact >= 0 ? exact : near;
 }
 
-// 音符条右边缘的拖动感应区：窄音块也留 2 像素，宽音块最多 7 像素。
+// 音符条右边缘的拖动感应区，宽音块最多 12 像素。
 function onNoteEdge(note, x, view) {
   const right = timeToX(note.end, view);
   const span = right - timeToX(note.start, view);
-  return Math.abs(x-right) < Math.min(7, Math.max(2, span*.3));
+  const grip = clamp(span*.4, 5, 12);
+  return x >= right-Math.min(grip, span/2) && x <= right+grip;
 }
 
 // 拖动过程中同步下面的时值输入、当前音信息和选中高亮，不重建整行按钮。
@@ -250,7 +266,7 @@ function syncFields() {
   const n = data.notes[selected], beat = 60/grid.bpm;
   if (!n) return;
   el('beatStart').value = round((n.start-grid.phase)/beat);
-  el('beatLength').value = round((n.end-n.start)/beat);
+  el('beatLength').value = displayedBeatLength(n);
   el('current').textContent = '第 ' + (selected+1) + ' 音 · ' + n.start.toFixed(3) + '–' +
     n.end.toFixed(3) + ' 秒 · ' + ((n.end-n.start)/beat).toFixed(3) + ' 拍' + pitchDetails(n);
   for (const b of el('notes').children) {
@@ -294,7 +310,8 @@ function invalidateEditedPhrases(before) {
     const groups = new Map();
     for (const note of notes) {
       if (!groups.has(note.phrase)) groups.set(note.phrase, []);
-      groups.get(note.phrase).push(note);
+      // 同音记法只改变显示，节奏和音高确认可以保留。
+      groups.get(note.phrase).push({...note, label:undefined});
     }
     return groups;
   };
@@ -380,26 +397,25 @@ function duplicatePicked() {
   message(`已复制 ${copies.length} 个音到后面，点「保存校时」生效。`);
 }
 
-// 把 MIDI 音高写回简谱文本：级数 + 升降号 + 八度括号（成对出现，供解析器配对）。
-function relabel(pitch) {
-  const names = [0, 2, 4, 5, 7, 9, 11];
-  const pc = ((pitch % 12) + 12) % 12;
-  let best = {d: 0, acc: 0, cost: 99};
-  for (let d = 0; d < 7; d++) for (const acc of [0, -1, 1]) {
-    const diff = Math.abs((((names[d] + acc) % 12) + 12) % 12 - pc);
-    const cost = Math.min(diff, 12 - diff);
-    if (cost < best.cost) best = {d, acc, cost};
+// 列出同一音高的简谱写法，优先自然音，其次升号、降号。
+function noteSpellings(pitch) {
+  const labels = [];
+  for (const [sign, shift] of [['',0], ['#',1], ['b',-1]]) {
+    for (const [degree, semitones] of DEGREE_SEMITONES.entries()) {
+      const octave = (pitch-60-semitones-shift)/12;
+      if (!Number.isInteger(octave)) continue;
+      const label = sign + (degree+1);
+      const brackets = octave < 0 ? '()' : '[]';
+      const level = Math.abs(octave);
+      labels.push(brackets[0].repeat(level) + label + brackets[1].repeat(level));
+    }
   }
-  const octave = Math.floor((pitch - 60 - names[best.d] - best.acc) / 12);
-  const low = Math.max(0, -octave), high = Math.max(0, octave);
-  const accidental = best.acc < 0 ? 'b' : best.acc > 0 ? '#' : '';
-  return '('.repeat(low) + '['.repeat(high) + accidental + (best.d + 1) +
-         ']'.repeat(high) + ')'.repeat(low);
+  return labels;
 }
 
 function setNotePitch(note, original, semitones) {
   const pitch = original.pitch + semitones;
-  note.label = semitones ? relabel(pitch) : original.label;
+  note.label = semitones ? noteSpellings(pitch)[0] : original.label;
   if (original.backing_pitch !== undefined) note.backing_pitch = original.backing_pitch + semitones;
   note.pitch = pitch;
 }
@@ -508,7 +524,7 @@ function insertNote() {
     else if ('[【'.includes(c)) octave += 1;
   }
   const alter = /[#♯]/.test(raw) ? 1 : /[b♭]/.test(raw) ? -1 : 0;
-  const pitch = 60 + [0, 2, 4, 5, 7, 9, 11][digit - 1] + alter + 12 * octave;
+  const pitch = 60 + DEGREE_SEMITONES[digit - 1] + alter + 12 * octave;
   if (pitch < 0 || pitch > 127) { message('插入音高超出 MIDI 范围。'); return; }
   const beatSeconds = 60 / grid.bpm;
   const start = round(clamp(position, 0, data.duration));
@@ -520,8 +536,16 @@ function insertNote() {
   const cut = data.notes.findIndex(n => n.start > start);
   const at = cut < 0 ? data.notes.length : cut;
   const phrase = data.notes[at-1]?.phrase ?? data.notes[at]?.phrase ?? 1;
+  // 试听移调来自已有谱面与伴奏音高之差。忽略旧版插入时漏写移调的音。
+  const adjacent = [data.notes[at-1], data.notes[at]];
+  const reference = adjacent.find(n => n?.phrase === phrase && n.backing_pitch !== undefined)
+    ?? data.notes.find(n => n.phrase === phrase && n.backing_pitch !== undefined)
+    ?? data.notes.find(n => n.backing_pitch !== undefined);
+  const backingPitch = pitch + (reference ? midiPitch(reference)-reference.pitch : 0);
+  if (backingPitch < 0 || backingPitch > 127) { message('插入后的试听音高超出 MIDI 范围。'); return; }
   const before = capture();
   const note = {pitch, label: raw, start, end, phrase};
+  if (backingPitch !== pitch) note.backing_pitch = backingPitch;
   data.notes.splice(at, 0, note);
   invalidateEditedPhrases(before);
   picked = new Set([at]);
@@ -598,14 +622,32 @@ function dirty() {
     confirmed.size !== baseline.confirmed.length || baseline.confirmed.some(phrase => !confirmed.has(phrase));
 }
 
+function spellingText(label) {
+  return String(label).replace(/[()（）\[\]【】]/g, '').replaceAll('♯', '#').replaceAll('♭', 'b');
+}
+
+function renderSpelling(note) {
+  const select = el('noteSpelling');
+  const labels = noteSpellings(note.pitch);
+  const written = spellingText(note.label);
+  const current = labels.find(label => spellingText(label) === written);
+  select.replaceChildren(...labels.map(label => new Option(label, label)));
+  if (!current) select.prepend(new Option(note.label, ''));
+  select.value = current ?? '';
+  select.disabled = busy || !!drag || picked.size > 1 || select.options.length < 2;
+}
+
 function noteLabel(n) {
-  // 谱面用八度点代替括号：低八度点在下方，高八度点在上方。
-  let raw = String(n.label), octave = 0;
-  for (const c of raw) {
-    if ('(（'.includes(c)) octave -= 1;
-    else if ('[【'.includes(c)) octave += 1;
+  // 从谱面音高推导八度，旧谱的分组写法（如 (67)）也能给每个音画出八度点。
+  const raw = spellingText(n.label);
+  const match = raw.match(/^([#b]?)([1-7])$/);
+  const shift = match?.[1] === '#' ? 1 : match?.[1] === 'b' ? -1 : 0;
+  let octave = match ? (n.pitch-60-DEGREE_SEMITONES[Number(match[2])-1]-shift)/12 : NaN;
+  if (!Number.isInteger(octave)) {
+    const label = String(n.label);
+    octave = (label.match(/[\[【]/g)?.length ?? 0) - (label.match(/[(（]/g)?.length ?? 0);
   }
-  const text = raw.replace(/[()（）\[\]【】]/g, '').replaceAll('#', '♯').replaceAll('b', '♭');
+  const text = raw.replaceAll('#', '♯').replaceAll('b', '♭');
   return text + '\u0307'.repeat(Math.max(0, octave)) + '\u0323'.repeat(Math.max(0, -octave));
 }
 
@@ -615,8 +657,9 @@ function renderRow(updateFields = true) {
   const beat = 60 / grid.bpm;
   if (updateFields) {
     el('beatStart').value = round((n.start-grid.phase)/beat);
-    el('beatLength').value = round((n.end-n.start)/beat);
+    el('beatLength').value = displayedBeatLength(n);
   }
+  renderSpelling(n);
   const box = el('notes');
   box.replaceChildren(...indices.map(i => {
     const b = document.createElement('button');
@@ -1047,7 +1090,7 @@ function draw() {
     // 右边缘画一条浅色把手，提示这里可以拖动改时值。
     if (length > 9) {
       paint.fillStyle = 'rgba(255,255,255,.45)';
-      paint.fillRect(left+length-3.5, top+2, 2, Math.max(2, L.barHeight-4));
+      paint.fillRect(left+length-4, top+2, 3, Math.max(2, L.barHeight-4));
     }
     paint.fillStyle = i===selected ? '#fff' : '#172e3a';
     paint.font = Math.round(L.lanes ? Math.min(11*zoomY, L.barHeight-2) : 11*zoomY)+'px sans-serif';
@@ -1261,8 +1304,8 @@ function bind() {
     const view = canvasView();
     const x = event.clientX-view.rect.left, y = event.clientY-view.rect.top;
     if (x < view.gutter || y < view.bar || y > view.noteBottom) return;
-    const i = hitNote(x, y, view);
     const multiple = event.shiftKey || event.ctrlKey || event.metaKey;
+    const i = hitNote(x, y, view, !multiple && picked.size < 2);
     if (i < 0) {
       if (multiple) {
         marquee = {pointer: event.pointerId, x0: x, x1: x, y0: view.lanes ? y : view.bar,
@@ -1287,11 +1330,13 @@ function bind() {
     const indices = picked.size > 1 ? [...picked] : [i];
     const mode = indices.length === 1 && onNoteEdge(note, x, view) ? 'length' : pitchView ? null : 'move';
     drag = {i, mode, before: capture(), indices, visible: new Set(view.indices), lanes: view.lanes,
+            edgeX: view.rect.left + timeToX(note.end, view),
             pointer: event.pointerId, x0: event.clientX, y0: event.clientY,
             startTime: view.start, endTime: view.end, width: view.width, start: note.start, end: note.end, moved: false};
     selected = i;
     row = rowOf[i];
     canvas.style.cursor = mode === 'length' ? 'col-resize' : 'grabbing';
+    renderSpelling(note);
     syncFields();
     draw();
     canvas.setPointerCapture(event.pointerId);
@@ -1308,7 +1353,8 @@ function bind() {
     }
     if (!drag) {
       const view = canvasView(), x = event.clientX-view.rect.left, y = event.clientY-view.rect.top;
-      const i = hitNote(x, y, view);
+      const multiple = event.shiftKey || event.ctrlKey || event.metaKey;
+      const i = hitNote(x, y, view, !multiple && picked.size < 2);
       const group = picked.size > 1 && picked.has(i);
       canvas.style.cursor = i < 0 ? 'crosshair' : !group && onNoteEdge(data.notes[i], x, view) ? 'col-resize' : 'grab';
       return;
@@ -1317,7 +1363,7 @@ function bind() {
     const dx = event.clientX-drag.x0, dy = event.clientY-drag.y0;
     if (!drag.moved) {
       const travel = drag.mode ? Math.abs(dx) : Math.max(Math.abs(dx), Math.abs(dy));
-      if (travel <= 3) return;
+      if (travel <= (drag.mode === 'length' ? 1 : 3)) return;
       drag.mode ??= Math.abs(dy) > Math.abs(dx) ? 'pitch' : 'move';
       drag.moved = true;
     }
@@ -1327,9 +1373,11 @@ function bind() {
     } else if (drag.mode === 'move') {
       moveNoteTimes(drag, dt);
     } else {
-      const n = data.notes[drag.i], beat = 60/grid.bpm;
+      const n = data.notes[drag.i];
       const hi = data.notes[drag.i+1]?.start ?? data.duration;
-      n.end = round(Math.max(n.start+beat/8, n.start+fitLength(drag.end+dt-n.start, hi-n.start)));
+      // 按指针指向的拍点收音，抓在把手偏左或偏右时仍能拖到同一条拍线。
+      const end = drag.end + (event.clientX-drag.edgeX)/drag.width*(drag.endTime-drag.startTime);
+      n.end = roundedEnd(n.start+fitLength(end-n.start, hi-n.start), hi);
     }
     syncFields();
     draw();
@@ -1410,7 +1458,8 @@ function bind() {
     const beat = 60/grid.bpm;
     const start = grid.phase + el('beatStart').valueAsNumber * beat;
     const end = start + el('beatLength').valueAsNumber * beat;
-    Object.assign(data.notes[selected],{start:round(start),end:round(end)});
+    const limit = data.notes[selected+1]?.start ?? data.duration;
+    Object.assign(data.notes[selected],{start:round(start),end:roundedEnd(end, limit)});
   });
   for (const [id,dir] of [['shiftLeft',-1],['shiftRight',1]]) {
     el(id).onclick = () => edit(() => {
@@ -1466,6 +1515,14 @@ function bind() {
   el('pitchUp').onclick = () => transpose(1);
   el('octDown').onclick = () => transpose(-12);
   el('octUp').onclick = () => transpose(12);
+  el('noteSpelling').onchange = event => {
+    const note = data.notes[selected], label = event.target.value;
+    if (busy || drag || picked.size > 1 || !noteSpellings(note.pitch).includes(label)) return;
+    edit(() => {
+      note.label = label;
+      structureDirty = true;
+    }, `已改为 ${label}，点「保存校时」生效。`);
+  };
   document.addEventListener('keydown',event=>{
     const typing = event.target instanceof Element && event.target.matches('input, select, textarea');
     if (typing) return;

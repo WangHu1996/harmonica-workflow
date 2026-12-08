@@ -16,8 +16,13 @@ from exports.subtitles import available_score_fonts, make_ass, score_typeface
 
 
 class StudioPickerTests(unittest.TestCase):
-    def test_song_picker_defaults_to_project_root_without_a_song(self):
-        self.assertEqual(studio.picker_start("folder", "", ""), (studio.APP_ROOT, ""))
+    def test_song_picker_prefers_the_resource_library_when_available(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary).resolve() / "harmonica-resource"
+            with patch.object(studio, "RESOURCE_ROOT", library):
+                self.assertEqual(studio.picker_start("folder", "", ""), (studio.APP_ROOT, ""))
+                library.mkdir()
+                self.assertEqual(studio.picker_start("folder", "", ""), (library, ""))
 
     def test_picker_resolves_relative_assets_and_uncreated_output(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -52,6 +57,67 @@ class StudioPickerTests(unittest.TestCase):
             self.assertTrue(state["midi"])
             self.assertFalse(state["ready"])
             self.assertIsNone(state["review"])
+
+    def test_archived_song_resolves_moved_assets_without_a_score_txt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve() / "流行" / "嘉宾"
+            nested = root / "自动出谱"
+            nested.mkdir(parents=True)
+            (nested / "notes.json").write_text("{}", encoding="utf-8")
+            doc = root / "notes.json"
+            saved = json.dumps({"original": r"..\旧原曲.mp3", "backing": r"..\旧伴奏.mp3"})
+            doc.write_text(saved, encoding="utf-8")
+            for name in ("嘉宾 原曲.mp3", "嘉宾 伴奏.mp3", "嘉宾 录音.mp3", "嘉宾 简谱.pdf", "melody.mid"):
+                (root / name).touch()
+
+            app = studio.Studio(str(root))
+            state = app.snapshot()
+            self.assertEqual(state["fields"]["out"], str(root))
+            self.assertEqual(state["fields"]["score"], "")
+            self.assertEqual(state["fields"]["original"], str(root / "嘉宾 原曲.mp3"))
+            self.assertEqual(state["fields"]["backing"], str(root / "嘉宾 伴奏.mp3"))
+            self.assertEqual(state["fields"]["record"], str(root / "嘉宾 录音.mp3"))
+            self.assertEqual({p["name"] for p in state["files"]}, {
+                "嘉宾 原曲.mp3", "嘉宾 伴奏.mp3", "嘉宾 录音.mp3", "嘉宾 简谱.pdf", "melody.mid", "notes.json"
+            })
+            self.assertEqual(doc.read_text(encoding="utf-8"), saved)
+
+            picked = root.parent / "选中的背景.png"
+            picked.touch()
+            app.update_fields({"background": str(picked), "out": str(nested)})
+            changed = {p["name"] for p in app.snapshot()["files"]}
+            self.assertIn(picked.name, changed)
+            self.assertNotIn("嘉宾 简谱.pdf", changed)
+
+    def test_archive_with_one_track_uses_it_for_original_and_backing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "notes.json").write_text('{"original": "../old.mp3", "backing": "../old.mp3"}', encoding="utf-8")
+            track = root / "Dear Friends 原曲+伴奏.mp3"
+            track.touch()
+            (root / "Dear Friends 录音.mp3").touch()
+            state = studio.Studio(str(root)).snapshot()
+            self.assertEqual(state["fields"]["original"], str(track))
+            self.assertEqual(state["fields"]["backing"], str(track))
+            self.assertEqual(sum(file["name"] == track.name for file in state["files"]), 1)
+
+    def test_mismatched_score_title_warns_and_clears_when_a_new_score_is_selected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "白色相簿2 最後に残るもの"
+            root.mkdir()
+            (root / "白色相簿2 誰かが傷ついても.txt").touch()
+            (root / f"{root.name} 原曲+伴奏.mp3").touch()
+            app = studio.Studio(str(root))
+            self.assertIn("誰かが傷ついても", app.snapshot()["score_warning"])
+            same_name = root / f"{root.name}.txt"
+            same_name.touch()
+            self.assertEqual(studio.detect_project(str(root))["score"], str(same_name.resolve()))
+            corrected = root / f"{root.name} 简谱.txt"
+            corrected.touch()
+            app.update_fields({"score": str(corrected)})
+            self.assertEqual(app.snapshot()["score_warning"], "")
+            app.update_fields({"score": "谱子.txt"})
+            self.assertEqual(app.snapshot()["score_warning"], "")
 
 
 class StudioExportTests(unittest.TestCase):

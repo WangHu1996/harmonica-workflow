@@ -144,6 +144,44 @@ class ProjectHelpersTest(unittest.TestCase):
         self.assertEqual(data["calibrated_phrases"], [])
         self.assertFalse(data["calibrated"])
 
+    def test_enharmonic_change_preserves_calibration_and_midi(self):
+        from exports.midi import project_midi_bytes
+        from web.review import apply_calibration, apply_structure
+
+        original = [{"phrase": 1, "start": .5, "end": .75, "pitch": 59,
+                     "label": "b1", "backing_pitch": 71, "beat_start": 1., "beats": .5}]
+        data = {"notes": original, "duration": 2., "beat_seconds": .5, "rhythm_zero": 0.,
+                "calibrated": True, "calibrated_phrases": [1]}
+        midi = project_midi_bytes(data)
+        apply_structure(data, [dict(original[0], label="(7)")])
+        apply_calibration(data, {}, original, False)
+        self.assertEqual(data["notes"], [dict(original[0], label="(7)")])
+        self.assertEqual(project.calibration_state(data), ({1}, True, True))
+        self.assertTrue(data["timing_edited"])
+        self.assertEqual(project_midi_bytes(data), midi)
+
+    def test_resized_note_at_rounded_boundary_saves_standard_beats(self):
+        from exports.midi import standard_midi
+        from web.review import apply_edits, apply_structure
+
+        start, end, beat, zero = 62.3303, 62.6385, .411, .0638
+        original = [{"phrase": 1, "start": start, "end": 62.5358, "pitch": 66,
+                     "label": "#4", "beat_start": 151.5, "beats": .5},
+                    {"phrase": 1, "start": end, "end": 62.9468, "pitch": 65,
+                     "label": "4", "beat_start": 152.249878, "beats": .750122}]
+        for whole_table in (False, True):
+            with self.subTest(whole_table=whole_table):
+                data = {"notes": [n.copy() for n in original], "duration": 70.,
+                        "beat_seconds": beat, "rhythm_zero": zero, "beat_phase": zero}
+                if whole_table:
+                    apply_structure(data, [dict(original[0], end=end), original[1]])
+                else:
+                    apply_edits(data, [{"note": 1, "start": start, "end": end}])
+                self.assertEqual(data["notes"], [dict(original[0], end=end, beats=.75), original[1]])
+                events = standard_midi(data, 60/beat, zero)["events"]
+                self.assertEqual(events[0]["beats"], .75)
+                self.assertAlmostEqual(events[0]["end"], events[1]["start"])
+
     def test_last_folder(self):
         original = project.LAST_FILE
         with tempfile.TemporaryDirectory() as tmp:

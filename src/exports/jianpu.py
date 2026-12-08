@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw, ImageFont
 
-from core.project import read_project
+from core.project import read_project, source_dir
 
 from .subtitles import SCORE_FONT, score_typeface, value_marks
 
@@ -246,7 +246,7 @@ def _save_pdf(pages, target):
 def render_file(json_path, out_dir=None, title=None, pdf=False, *, png=True, score_font=None):
     path = Path(json_path)
     data = read_project(path)
-    title = title or data.get("title") or path.parent.parent.name
+    title = title or data.get("title") or source_dir(path).name
     folder = Path(out_dir) if out_dir else path.parent
     target = folder / f"{title} 简谱.pdf"
     if pdf and not png:

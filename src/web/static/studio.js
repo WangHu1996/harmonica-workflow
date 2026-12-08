@@ -94,13 +94,13 @@ function renderFiles(busy) {
   const rows = files.map(file => {
     const row = document.createElement('li');
     const name = document.createElement('span');
-    name.textContent = file;
+    name.textContent = file.name;
     const action = document.createElement('button');
     action.textContent = '打开';
     action.disabled = busy;
-    action.setAttribute('aria-label', '打开 ' + file);
+    action.setAttribute('aria-label', '打开 ' + file.name);
     action.onclick = () => perform(async () => {
-      state = await request('open-artifact', {project_id, name: file});
+      state = await request('open-artifact', {project_id, id: file.id});
     });
     row.append(name, action);
     return row;
@@ -131,6 +131,8 @@ function render() {
   el('exportTasks').disabled = busy || !ready;
   el('exportHint').hidden = ready;
   el('exportSong').textContent = state.fields.title;
+  el('scoreWarning').textContent = state.score_warning;
+  el('scoreWarning').hidden = !state.score_warning;
   el('midiState').textContent = changedOut ? '输出目录待应用' :
     calibrated ? (midi ? '整曲已校准，禁止重新生成' : '整曲已校准，MIDI 文件缺失') :
     midi ? (ready ? '已有 MIDI，待校准' : '已有 MIDI，时间表缺失') :
@@ -215,12 +217,15 @@ async function saveConfig() {
   }
 }
 
-async function saveBackground() {
-  const background = el('background').value.trim();
-  if (background !== state.fields.background) {
-    state = await request('config', {project_id: state.project_id, fields: {background}});
+async function saveAsset(kind) {
+  const value = el(kind).value.trim();
+  const fields = {[kind]: value};
+  if (kind === 'original' && el('singleTrack').checked) fields.backing = value;
+  if (Object.keys(fields).some(key => fields[key] !== state.fields[key])) {
+    state = await request('config', {project_id: state.project_id, fields});
   }
-  el('background').value = displayedBackground = state.fields.background;
+  for (const key of Object.keys(fields)) el(key).value = state.fields[key];
+  if (kind === 'background') displayedBackground = state.fields.background;
 }
 
 async function generateMidi() {
@@ -245,7 +250,7 @@ function startJob(kind) {
     alpha: values.settings.channel === 'png' ? title + ' PNG序列' :
       title + ' 透明通道.' + values.settings.channel
   };
-  if (targets[kind] && state.files.includes(targets[kind]) &&
+  if (targets[kind] && state.files.some(file => file.id === 'out/' + targets[kind]) &&
       !confirm('已存在 ' + targets[kind] + '。是否重新导出并覆盖？')) return;
   if (!el('font_size').checkValidity()) {
     showError('请输入 18 到 120 之间的字号。');
@@ -291,8 +296,7 @@ async function applyChoice(kind, path) {
   if (kind === 'folder') return openProject(path);
   el(kind).value = path;
   if (kind === 'out') await saveConfig();
-  if (kind === 'background') await saveBackground();
-  if (kind === 'original' && el('singleTrack').checked) el('backing').value = path;
+  else await saveAsset(kind);
 }
 
 function choose(path) {
@@ -333,7 +337,9 @@ el('openProject').onclick = () => perform(() => openProject(el('folder').value, 
 el('applyOut').onclick = () => perform(saveConfig);
 el('folder').onkeydown = event => { if (event.key === 'Enter') el('openProject').click(); };
 el('out').onkeydown = event => { if (event.key === 'Enter') el('applyOut').click(); };
-el('background').onkeydown = event => { if (event.key === 'Enter') perform(saveBackground); };
+for (const kind of ['score', 'original', 'backing', 'background', 'record']) {
+  el(kind).onkeydown = event => { if (event.key === 'Enter') perform(() => saveAsset(kind)); };
+}
 el('singleTrack').onchange = () => {
   if (el('singleTrack').checked) {
     previousBacking = el('backing').value;
