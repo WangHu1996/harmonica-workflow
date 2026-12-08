@@ -6,12 +6,99 @@ const keys = [];
 const tones = new Map(), attempts = new Map();
 const keyLetters = 'SDFGHJKL';
 const keyPitches = [60, 62, 64, 65, 67, 69, 71, 72];
+const timingGrades = ['Perfect', 'Good', 'Normal'];
+const headWindows = [35, 80, 150];
+const tailWindows = [90, 150, 220];
+const headWeight = 80, tailWeight = 20, extraPenalty = 5;
+const maximumScore = 1_000_000;
+const judgementValues = {Perfect: 1, Good: .75, Normal: .5, Miss: 0};
+const judgementColors = {Perfect: '#ffe287', Good: '#9deacf', Normal: '#bfceff', Miss: '#ff9da6'};
+const ranks = [[.98, 'SSS'], [.95, 'SS'], [.9, 'S'], [.8, 'A'], [.7, 'B'], [.6, 'C'], [0, 'D']];
+const scoreFormat = new Intl.NumberFormat('zh-CN');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let score, chart, audio, output, backingGain, game, backingBuffer, loading = false;
 
 function status(text) { el('status').textContent = text; }
 function attempt() { return attempts.get(chart?.key); }
-function clock(run) { return (audio.currentTime-run.start)*run.speed; }
+function clock(run, eventTime = performance.now()) {
+  // 对准实际播放到的采样位置，供落块和按键共用。
+  const stamp = audio.getOutputTimestamp?.();
+  const now = stamp?.performanceTime > 0 && audio.state === 'running'
+    ? stamp.contextTime + (eventTime-stamp.performanceTime)/1000 : audio.currentTime;
+  return (now-run.start)*run.speed;
+}
 function duration(notes) { return notes.reduce((end, note) => Math.max(end, note.end), 0); }
+
+function timingGrade(delta, windows) {
+  const index = windows.findIndex(limit => Math.abs(delta) <= limit);
+  return timingGrades[index] ?? 'Miss';
+}
+
+function scoreTotal(grading) {
+  if (!grading) return 0;
+  const points = grading.points - extraPenalty*grading.extra;
+  return Math.round(maximumScore*Math.max(0, points)/((headWeight+tailWeight)*grading.heads.length));
+}
+
+function renderLiveScore(grading = attempt()?.grading) {
+  el('liveScore').textContent = scoreFormat.format(scoreTotal(grading));
+  el('liveCombo').textContent = grading?.combo ?? 0;
+}
+
+function clearJudgements() {
+  for (const id of ['headJudgement', 'tailJudgement']) {
+    const display = el(id);
+    display.getAnimations().forEach(animation => animation.cancel());
+    display.hidden = true;
+  }
+}
+
+function feedback(run, kind, grade, key, detail) {
+  const display = el(`${kind}Judgement`);
+  display.getAnimations().forEach(animation => animation.cancel());
+  display.dataset.judgement = grade;
+  display.firstElementChild.textContent = (kind === 'tail' ? '收音 ' : '') + grade.toUpperCase();
+  display.lastElementChild.textContent = detail;
+  display.hidden = false;
+  const entry = reducedMotion.matches ? {opacity: 1} : {opacity: .55, transform: 'scale(1.12)'};
+  const animation = display.animate([entry, {opacity: 1, offset: .17}, {opacity: 1, offset: .68}, {opacity: 0}],
+    {duration: kind === 'head' ? 700 : 540});
+  animation.onfinish = () => { display.hidden = true; };
+  run.grading.flashes[key-1] = {color: judgementColors[grade], until: performance.now()+280};
+}
+
+function timingDetail(delta) {
+  const ms = Math.round(Math.abs(delta));
+  return ms ? `${delta < 0 ? '早' : '晚'} ${ms} ms` : '对拍';
+}
+
+function judgeHead(run, index, grade, detail) {
+  const grading = run.grading;
+  grading.heads[index] = grade;
+  grading.counts[grade]++;
+  grading.combo = grade === 'Miss' ? 0 : grading.combo+1;
+  grading.maxCombo = Math.max(grading.combo, grading.maxCombo);
+  grading.points += headWeight*judgementValues[grade];
+  feedback(run, 'head', grade, run.notes[index].key, detail);
+  renderLiveScore(grading);
+}
+
+function missOverdueHeads(run, time) {
+  const grading = run.grading;
+  while (grading.nextMiss < run.notes.length) {
+    const index = grading.nextMiss;
+    if ((time-run.notes[index].start)*1000/run.speed <= headWindows.at(-1)) break;
+    grading.nextMiss++;
+    if (!grading.heads[index]) judgeHead(run, index, 'Miss', '漏按');
+  }
+}
+
+function judgeTail(run, held, grade, detail) {
+  held.tailJudged = true;
+  run.grading.points += tailWeight*judgementValues[grade];
+  feedback(run, 'tail', grade, held.played.key, detail);
+  renderLiveScore(run.grading);
+}
 
 function controls() {
   const locked = loading || !!game, ready = !!chart;
@@ -46,6 +133,8 @@ function chooseRange(wantedEnd = el('lastPhrase').value) {
     chart = null;
     el('reviewTab').href = './';
   }
+  clearJudgements();
+  renderLiveScore();
   renderResult();
   draw();
   controls();
@@ -166,9 +255,14 @@ async function start(mode) {
     const end = Math.max(chart.end, duration(notes));
     game = {mode, chart, notes, speed, start:audio.currentTime+.08+lead/speed, sample, tone, end,
             deadline:end+(mode === 'practice' ? .45 : .06)*speed,
-            nodes:[], held:new Map(), hits:new Set(), recorded:[], frame:null};
+            nodes:[], held:new Map(), recorded:[], frame:null};
+    clearJudgements();
     if (backing) startBacking(game, backing);
     if (mode === 'practice') {
+      game.grading = {heads: Array(notes.length).fill(null), nextMiss: 0,
+        counts: {Perfect: 0, Good: 0, Normal: 0, Miss: 0}, points: 0, extra: 0, combo: 0, maxCombo: 0, flashes: []};
+      renderLiveScore(game.grading);
+      el('results').hidden = true;
       for (let beat = 3; beat > 0; beat--) game.nodes.push(clickAt(game.start-beat*score.beat/speed, beat === 3));
       canvas.focus({preventScroll:true});
     } else {
@@ -188,20 +282,29 @@ async function start(mode) {
   }
 }
 
-function press(key) {
+function press(key, eventTime) {
   const run = game;
   if (run?.mode !== 'practice' || run.held.has(key)) return;
-  const time = clock(run), window = .21*run.speed;
-  if (time < -window || time >= run.deadline) return;
-  let hit = -1, best = window;
+  const time = clock(run, eventTime), window = headWindows.at(-1);
+  if (time*1000/run.speed < -window || time >= run.deadline) return;
+  missOverdueHeads(run, time);
+  let hit = -1, best = Infinity;
   let sameKey, nearest = Infinity;
   run.chart.notes.forEach((note, index) => {
     if (note.key !== key) return;
-    const error = Math.abs(note.start-time);
+    const error = Math.abs((time-note.start)*1000/run.speed);
     if (error < nearest) { sameKey = note; nearest = error; }
-    if (!run.hits.has(index) && error <= best) { hit = index; best = error; }
+    if (!run.grading.heads[index] && error <= window && error < best) { hit = index; best = error; }
   });
-  if (hit >= 0) run.hits.add(hit);
+  if (hit >= 0) {
+    const delta = (time-run.notes[hit].start)*1000/run.speed;
+    judgeHead(run, hit, timingGrade(delta, headWindows), timingDetail(delta));
+  } else {
+    run.grading.extra++;
+    run.grading.combo = 0;
+    feedback(run, 'head', 'Miss', key, '多按');
+    renderLiveScore(run.grading);
+  }
   const pitch = run.chart.notes[hit]?.pitch ?? sameKey?.pitch ?? keyPitches[key-1];
   const voice = startMidiVoice(audio, output, run.tone, run.sample, pitch, audio.currentTime, Infinity, 0, run.speed);
   const played = {key, pitch, label:run.chart.notes[hit]?.label ?? String(key), start:time, end:time, hit};
@@ -210,35 +313,48 @@ function press(key) {
   keys[key-1].setAttribute('aria-pressed', 'true');
 }
 
-function release(key) {
-  const held = game?.held.get(key);
+function release(key, eventTime, scoreRelease = true) {
+  const run = game, held = run?.held.get(key);
   if (!held) return;
-  held.played.end = Math.max(held.played.start, clock(game));
+  held.played.end = Math.max(held.played.start, clock(run, eventTime));
   held.voice?.release();
-  game.held.delete(key);
+  run.held.delete(key);
   keys[key-1].setAttribute('aria-pressed', 'false');
+  if (scoreRelease && !held.tailJudged && held.played.hit >= 0) {
+    const delta = (held.played.end-run.notes[held.played.hit].end)*1000/run.speed;
+    judgeTail(run, held, timingGrade(delta, tailWindows), timingDetail(delta));
+  }
 }
 
 function stop(completed = false) {
   if (!game) return;
   const run = game;
-  for (const key of run.held.keys()) release(key);
+  for (const key of run.held.keys()) release(key, undefined, false);
   cancelAnimationFrame(run.frame);
   run.nodes.forEach(node => node.stop());
   game = null;
   if (completed && run.mode === 'practice') {
-    attempts.set(run.chart.key, {notes:run.recorded, speed:run.speed, hits:run.hits.size});
-    renderResult();
+    attempts.set(run.chart.key, {notes:run.recorded, speed:run.speed, grading:run.grading});
   }
+  if (!completed) clearJudgements();
+  renderLiveScore();
+  renderResult();
   status(completed && run.mode === 'practice' ? '练习完成。' : completed ? '播放完成。' : '已停止。');
   controls();
   draw();
-  drawComparison();
 }
 
 function step() {
   if (!game) return;
   const time = clock(game);
+  if (game.mode === 'practice') {
+    missOverdueHeads(game, time);
+    for (const held of game.held.values()) {
+      if (held.tailJudged || held.played.hit < 0) continue;
+      const delta = (time-game.notes[held.played.hit].end)*1000/game.speed;
+      if (delta > tailWindows.at(-1)) judgeTail(game, held, 'Miss', '松键过晚');
+    }
+  }
   if (time >= game.deadline) { stop(true); return; }
   if (game.mode === 'practice') {
     const text = time < 0 ? `倒数 ${Math.min(3, Math.ceil(-time/score.beat))}` : '跟着落块按键';
@@ -266,11 +382,19 @@ function draw() {
   const {paint, width, height} = surface(canvas);
   const lane = width/keyLetters.length, line = height-31;
   const time = game ? clock(game) : -1.25, scale = (line-12)/(2.1*(game?.speed || 1));
+  const flashes = game?.grading?.flashes, now = performance.now();
   for (let i = 0; i < keyLetters.length; i++) {
     paint.fillStyle = game?.held.has(i+1) ? '#2c5659' : i%2 ? '#203a44' : '#1b323b';
     paint.fillRect(i*lane,0,lane,height);
     paint.fillStyle = '#455f68';
     paint.fillRect(i*lane,0,1,height);
+    const flash = flashes?.[i];
+    if (flash?.until > now) {
+      paint.fillStyle = flash.color;
+      paint.globalAlpha = .58*(flash.until-now)/280;
+      paint.fillRect(i*lane+1,line-13,lane-1,height-line+13);
+      paint.globalAlpha = 1;
+    }
   }
   paint.save();
   paint.beginPath(); paint.rect(0,0,width,line+7); paint.clip();
@@ -278,7 +402,7 @@ function draw() {
     const bottom = line-(note.start-time)*scale, top = line-(note.end-time)*scale;
     if (bottom < 0 || top > line+7) continue;
     const x = (note.key-1)*lane+6;
-    paint.fillStyle = game?.hits.has(i) ? '#a9dab4' : '#80cdbb';
+    paint.fillStyle = judgementColors[game?.grading?.heads[i]] ?? '#80cdbb';
     paint.fillRect(x, top, Math.max(2,lane-12), Math.max(3,bottom-top));
     if (bottom-top > 15) {
       paint.fillStyle = '#112d36'; paint.font = 'bold 13px sans-serif'; paint.textAlign = 'center';
@@ -314,21 +438,27 @@ function renderResult() {
   el('results').hidden = !last;
   if (!last) return;
   const target = chart.notes, suggestions = [];
-  const extra = last.notes.length-last.hits, missed = target.length-last.hits;
-  el('summary').textContent = `命中 ${last.hits} / ${target.length} · 漏按 ${missed} · 多按 ${extra}`;
+  const {counts, extra, maxCombo} = last.grading, missed = counts.Miss;
+  const total = scoreTotal(last.grading);
+  const [, rank] = ranks.find(([minimum]) => total >= minimum*maximumScore);
+  el('resultRank').textContent = rank;
+  el('resultRank').dataset.tier = rank.startsWith('S') ? 'top' : '';
+  el('resultScore').textContent = scoreFormat.format(total);
+  el('summary').textContent = `命中 ${target.length-missed} / ${target.length} · 多按 ${extra} · 最高连击 ${maxCombo}`;
+  for (const [grade, count] of Object.entries(counts)) el(`count${grade}`).textContent = count;
   const issues = [];
   for (const note of last.notes) {
     if (note.hit < 0) continue;
     const reference = target[note.hit];
     const onset = (note.start-reference.start)*1000/last.speed;
-    const length = (note.end-note.start-reference.end+reference.start)*1000/last.speed;
-    if (Math.abs(onset) >= 60) issues.push([Math.abs(onset), `第 ${note.hit+1} 音${onset < 0 ? '抢' : '晚'}了约 ${Math.round(Math.abs(onset))} 毫秒。`]);
-    if (Math.abs(length) >= 90) issues.push([Math.abs(length), `第 ${note.hit+1} 音按得偏${length < 0 ? '短' : '长'}，约差 ${Math.round(Math.abs(length))} 毫秒。`]);
+    const offset = (note.end-reference.end)*1000/last.speed;
+    if (Math.abs(onset) > headWindows[0]) issues.push([Math.abs(onset), `第 ${note.hit+1} 音起音偏${timingDetail(onset)}。`]);
+    if (Math.abs(offset) > tailWindows[0]) issues.push([Math.abs(offset), `第 ${note.hit+1} 音松键偏${timingDetail(offset)}。`]);
   }
   if (missed) suggestions.push(`有 ${missed} 个音未命中，可先听基准，或降速再练。`);
   suggestions.push(...issues.sort((a,b) => b[0]-a[0]).slice(0,4).map(issue => issue[1]));
   if (extra) suggestions.push(`有 ${extra} 次额外按键，留意数字和落块到线的时机。`);
-  if (!suggestions.length) suggestions.push('起音和按键时长都在判定容差内。');
+  if (!suggestions.length) suggestions.push('起音和松键都在 PERFECT 范围内。');
   el('suggestions').replaceChildren(...suggestions.map(text => {
     const item = document.createElement('li'); item.textContent = text; return item;
   }));
@@ -345,9 +475,9 @@ for (let key = 1; key <= keyLetters.length; key++) {
   button.onpointerdown = event => {
     if (event.button !== 0) return;
     button.setPointerCapture(event.pointerId);
-    press(key);
+    press(key, event.timeStamp);
   };
-  button.onpointerup = button.onpointercancel = button.onlostpointercapture = () => release(key);
+  button.onpointerup = button.onpointercancel = button.onlostpointercapture = event => release(key, event.timeStamp);
   el('keys').append(button);
   keys.push(button);
 }
@@ -358,9 +488,9 @@ function keyboardKey(event) {
 document.addEventListener('keydown', event => {
   if (game?.mode !== 'practice' || event.ctrlKey || event.metaKey || event.altKey) return;
   const key = keyboardKey(event);
-  if (key) { event.preventDefault(); if (!event.repeat) press(key); }
+  if (key) { event.preventDefault(); if (!event.repeat) press(key, event.timeStamp); }
 });
-document.addEventListener('keyup', event => { const key = keyboardKey(event); if (key) release(key); });
+document.addEventListener('keyup', event => { const key = keyboardKey(event); if (key) release(key, event.timeStamp); });
 window.addEventListener('blur', () => { for (const key of game?.held.keys() ?? []) release(key); });
 el('phrase').onchange = () => chooseRange(chart?.first === chart?.last ? '' : el('lastPhrase').value);
 el('lastPhrase').onchange = () => chooseRange();
@@ -370,5 +500,7 @@ el('begin').onclick = () => start('practice');
 el('reference').onclick = () => start('reference');
 el('replay').onclick = () => start('replay');
 el('stop').onclick = () => stop();
+el('timingRules').textContent = `PERFECT / GOOD / NORMAL 的误差上限，起音为 ${headWindows.join(' / ')} ms，收音为 ${tailWindows.join(' / ')} ms。` +
+  `起音占 ${headWeight}%，收音占 ${tailWeight}%。漏按和多按会中断连击，每次多按扣一个音满分的 ${extraPenalty}%。`;
 new ResizeObserver(() => { draw(); drawComparison(); }).observe(canvas);
 loadScore().then(() => status('选好起始乐句、结束乐句和速度，开始练习。')).catch(error => status(error.message));

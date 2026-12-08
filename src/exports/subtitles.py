@@ -10,11 +10,13 @@ from pathlib import Path
 from core.ffmpeg import NO_WINDOW, ffmpeg
 
 
-SCORE_FONT = Path(__file__).with_name("fonts") / "NotoSansCJKsc-Regular.otf"
+FONT_DIR = Path(__file__).with_name("fonts")
+SCORE_FONT = FONT_DIR / "NotoSansCJKsc-Regular.otf"
 WINDOWS_FONTS = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts"
 SCORE_FONTS = {
     "arial": ("Arial 粗体（旧版）", "Arial", WINDOWS_FONTS / "arialbd.ttf"),
     "yahei": ("微软雅黑粗体", "Microsoft YaHei", WINDOWS_FONTS / "msyhbd.ttc"),
+    "liberation": ("Liberation Sans Bold", "Liberation Sans", FONT_DIR / "LiberationSans-Bold.ttf"),
     "noto": ("Noto Sans CJK SC", "Noto Sans CJK SC", SCORE_FONT),
 }
 DEFAULT_SCORE_FONT = "arial" if os.name == "nt" and SCORE_FONTS["arial"][2].is_file() else "noto"
@@ -23,7 +25,7 @@ ASS_FILTER = "ass=score.ass:fontsdir=fonts"
 
 def available_score_fonts():
     return {key: label for key, (label, _, path) in SCORE_FONTS.items()
-            if key == "noto" or (os.name == "nt" and path.is_file())}
+            if (path.parent == FONT_DIR or os.name == "nt") and path.is_file()}
 
 
 def score_typeface(key):
@@ -170,6 +172,7 @@ def circle_path(radius):
 
 def compact_ass(groups, schedule, data, settings):
     size, cx, y = (settings.get(k, v) for k,v in (("font_size",56), ("x",960), ("y",854)))
+    score_font = settings.get("score_font")
     beat = round(settings.get("beat_seconds", .5)*100)
     if not 18 <= size <= 120 or beat <= 0:
         raise ValueError("Use a font size between 18 and 120 and a positive beat duration.")
@@ -233,7 +236,10 @@ def compact_ass(groups, schedule, data, settings):
                           - (0,2,4,5,7,9,11)[int(digit)-1] - (accidental=="♯") + (accidental=="♭")) // 12
             text_glyphs = [(rf"\an5\pos({x},{row_y})\fs{size}", digit)]
             if accidental:
-                text_glyphs.append((rf"\an5\pos({x-round(size*.40)},{row_y-round(size*.13)})\fs{round(size*accidental_scale)}", accidental))
+                # Liberation Sans Bold 缺少降号，固定用随附字体绘制该符号。
+                glyph_font = r"\fnNoto Sans CJK SC" if score_font == "liberation" and accidental == "♭" else ""
+                position = rf"\an5\pos({x-round(size*.40)},{row_y-round(size*.13)})"
+                text_glyphs.append((position + rf"\fs{round(size*accidental_scale)}" + glyph_font, accidental))
             radius = max(5,round(size*.135))
             # 低八度点要落在减时线下面：有减时线时把点整体下移，让线在数字和点之间。
             lines, dots, dashes = value_marks(sym["beats"])
@@ -277,7 +283,7 @@ def compact_ass(groups, schedule, data, settings):
                     events.append(event(3,a,finish,
                                         geometry+rf"\fad(0,{fade_out})"+sweep,text))
         offset += len(group)
-    family, _ = score_typeface(settings.get("score_font"))
+    family, _ = score_typeface(score_font)
     return HEADER.format(family=family) + "\n".join(events) + "\n"
 
 

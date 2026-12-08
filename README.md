@@ -173,7 +173,7 @@ python -m unittest discover -s test -p test_pipeline.py -v
 - Python 3.9+，`numpy`、`scipy`、`mido`、`Pillow`、`onnxruntime`（`pip install -r requirements.txt`）
 - 旋律分析用的 Basic Pitch ONNX 模型随仓库分发，由 ONNX Runtime 在本机离线推理。 [模型来源、校验值和许可证](src/audio/models/basic_pitch/README.md)
 - FFmpeg 用于音频解码和视频渲染。可随项目分发对应平台的 9.1 ZIP，也可使用系统安装的 FFmpeg。
-- Windows 网页导出默认选旧版 Arial 粗体，也可选微软雅黑粗体或仓库随附的 Noto Sans CJK SC。导出页的选项适用于样式预览、动态谱、打印简谱的数字与升降记号。中文页眉和角标使用 Noto Sans CJK SC。 [字体来源和许可证](src/exports/fonts/README.md)
+- 导出页各平台均可选仓库随附的 Liberation Sans Bold 和 Noto Sans CJK SC。Windows 默认使用可用的 Arial 粗体，并提供已安装的微软雅黑粗体。谱面字体适用于样式预览、动态谱和打印简谱的数字与升降记号。中文页眉和角标使用 Noto Sans CJK SC。 [字体来源和许可证](src/exports/fonts/README.md)
 
 ### FFmpeg 9.1 平台包
 
@@ -225,4 +225,6 @@ vendor/ffmpeg/ffmpeg-9.1-linux-arm64.zip
 
 - 选好起始和结束乐句与速度，听三拍倒数后按 **S D F G H J K L** 跟着落块练习。八键依次对应简谱 **1 2 3 4 5 6 7 高音 1**。音块长度表示标准 MIDI 时值，实际发声音高沿用校准后的 MIDI。
 - 起始与结束相同即可单句练习。连续练习保留原有句间休止，伴奏从首句起点同步播放。每个练习范围的最近一次记录保留在当前页面，可回放、试听基准，对照起止时间、漏按和多按。
+- 按键和松键时显示 PERFECT、GOOD、NORMAL 或 MISS，落块轨道同步亮起。练习中显示分数和连击，结算显示起音判定分布、最高连击及最终等级。
+- 起音占 80%，收音占 20%。PERFECT、GOOD、NORMAL 的误差上限，起音依次为 35、80、150 毫秒，收音依次为 90、150、220 毫秒。成绩满分 1,000,000，SSS、SS、S、A、B、C 的分数线依次为满分的 98%、95%、90%、80%、70%、60%，低于 60% 为 D。
 

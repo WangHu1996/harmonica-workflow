@@ -10,7 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from web import studio
-from exports.jianpu import render_file
+from exports import subtitles
+from exports.jianpu import font, render_file
 from exports.subtitles import available_score_fonts, make_ass, score_typeface
 
 
@@ -62,6 +63,17 @@ class StudioExportTests(unittest.TestCase):
         for key in available_score_fonts():
             ass = make_ass(self.project, 2., 160, {"score_font": key})
             self.assertIn(f"Style: Notes,{score_typeface(key)[0]},", ass)
+
+    def test_bundled_liberation_bold_is_available_outside_windows(self):
+        with patch.object(subtitles, "os", SimpleNamespace(name="posix")):
+            self.assertEqual(available_score_fonts()["liberation"], "Liberation Sans Bold")
+            family, path = score_typeface("liberation")
+            self.assertEqual(font(60, path).getname(), (family, "Bold"))
+            project = {**self.project, "notes": [{**self.project["notes"][0], "pitch": 61, "label": "b2"}]}
+            ass = make_ass(project, 2., 160, {"score_font": "liberation"})
+            flats = [line for line in ass.splitlines() if line.endswith("}♭")]
+            self.assertTrue(flats)
+            self.assertTrue(all(r"\fnNoto Sans CJK SC" in line for line in flats))
 
     def test_pdf_only_does_not_create_png_files(self):
         with tempfile.TemporaryDirectory() as temporary:

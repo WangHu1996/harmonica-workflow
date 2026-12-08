@@ -13,6 +13,19 @@ button,select{font:inherit;color:inherit;background:#fff;border:1px solid #b7c5c
 button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,canvas:focus-visible{outline:3px solid #37748d}
 .strong{background:#244f63;color:#fff;border-color:#244f63}.muted{color:#4b5e6a;font-size:.91rem}
 .game{margin-top:12px;background:#172e36;border-radius:8px;overflow:hidden;color:#eff5f4}
+.playfield{position:relative}
+.game-hud{display:flex;justify-content:space-between;padding:9px 14px;border-bottom:1px solid #455f68;font-size:.84rem;color:#c7dcdf}
+.game-hud output{margin-left:6px;color:#fff;font-weight:700;font-size:1.18rem;font-variant-numeric:tabular-nums}
+.judgements{position:absolute;inset-inline:0;bottom:58px;display:grid;justify-items:center;gap:3px;pointer-events:none}
+.head-judgement,.tail-judgement{grid-column:1;color:var(--judgement-color,#eff5f4);text-shadow:0 2px 8px #11272c,0 0 14px #11272c}
+.head-judgement{grid-row:1;align-self:end;min-height:1.25em;font-size:clamp(1.35rem,4vw,2.15rem);font-weight:800;letter-spacing:.065em}
+.judgement-offset{margin-left:7px;font-size:.74rem;letter-spacing:0;color:#eff5f4}
+.tail-judgement{grid-row:2;min-height:1.35em;font-size:.88rem;font-weight:650}
+.head-judgement[hidden],.tail-judgement[hidden]{display:block;visibility:hidden}
+[data-judgement=Perfect]{--judgement-color:#ffe287}
+[data-judgement=Good]{--judgement-color:#9deacf}
+[data-judgement=Normal]{--judgement-color:#bfceff}
+[data-judgement=Miss]{--judgement-color:#ff9da6}
 #fallingNotes{display:block;width:100%;height:324px;outline-offset:-3px}
 .keys{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;padding:0 4px 4px}
 .keys button{touch-action:none;user-select:none;min-width:0;padding-inline:0;border-color:#526975;background:#243e48;color:#e5eeee;font-weight:650;font-variant-numeric:tabular-nums}
@@ -23,6 +36,16 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
 #status{min-height:1.35em;font-weight:600}.help{line-height:1.5}.summary{font-variant-numeric:tabular-nums;color:#224957;font-weight:650}
 #comparison{display:block;width:100%;height:98px;border-radius:6px;background:#edf3f3}
 .results-list{margin:10px 0 0;padding-left:1.4em;line-height:1.6}
+.result-heading{justify-content:space-between}
+.result-score{display:flex;align-items:center;gap:12px;margin:10px 0}
+#resultRank{min-width:2.7em;padding:.18em .26em;border-radius:7px;background:#244f63;color:#fff;font-size:1.55rem;font-weight:800;text-align:center}
+#resultRank[data-tier=top]{background:#fff1cb;color:#624716}
+#resultScore{font-size:1.32rem;font-weight:750;font-variant-numeric:tabular-nums}
+.result-judgements{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:10px 0}
+.result-judgements div{padding:6px 4px;border-radius:5px;background:#213a43;color:var(--judgement-color,#fff);text-align:center}
+.result-judgements dt{font-size:.83rem}.result-judgements dd{margin:0;color:#fff;font-weight:700;font-variant-numeric:tabular-nums}
+.grading-rules summary{cursor:pointer;width:max-content}
+.grading-rules p{line-height:1.5}
 @media(max-width:600px){body{padding:16px 10px 32px}section{padding:10px}#fallingNotes{height:286px}}
 </style>
 <header><div><h1>乐句练习</h1><div id="songTitle" class="muted"></div></div>
@@ -42,13 +65,34 @@ button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-vi
   </div>
   <p class="muted help">音块到线时按下 S D F G H J K L 中对应的键，音块划过后松开。L 对应高音 1。</p>
   <div class="game">
-    <canvas id="fallingNotes" tabindex="0" aria-label="落块练习区，从左到右为 S D F G H J K L"></canvas>
+    <div class="game-hud">
+      <span>实时分数 <output id="liveScore" aria-label="实时分数" aria-live="off">0</output></span>
+      <span>连击 <output id="liveCombo" aria-label="连击" aria-live="off">0</output></span>
+    </div>
+    <div class="playfield">
+      <canvas id="fallingNotes" tabindex="0" aria-label="落块练习区，从左到右为 S D F G H J K L"></canvas>
+      <div class="judgements" aria-hidden="true">
+        <div id="headJudgement" class="head-judgement" hidden><strong></strong><span class="judgement-offset"></span></div>
+        <div id="tailJudgement" class="tail-judgement" hidden><strong></strong><span class="judgement-offset"></span></div>
+      </div>
+    </div>
     <div id="keys" class="keys" role="group" aria-label="练习按键"></div>
   </div>
   <p id="status" role="status">正在读取校准状态…</p>
+  <details class="grading-rules muted"><summary>判定规则</summary><p id="timingRules"></p></details>
 </section>
 <section id="results" aria-labelledby="resultsTitle" hidden>
-  <div class="bar"><h2 id="resultsTitle">本次练习</h2><span id="summary" class="summary"></span><button id="replay" disabled>回放我的演奏</button></div>
+  <div class="bar result-heading"><h2 id="resultsTitle">本次练习</h2><button id="replay" disabled>回放我的演奏</button></div>
+  <div class="result-score">
+    <strong id="resultRank" aria-label="成绩等级"></strong>
+    <div><output id="resultScore" aria-label="最终分数" aria-live="off"></output><div id="summary" class="summary"></div></div>
+  </div>
+  <dl class="result-judgements" aria-label="起音判定统计">
+    <div data-judgement="Perfect"><dt>PERFECT</dt><dd id="countPerfect"></dd></div>
+    <div data-judgement="Good"><dt>GOOD</dt><dd id="countGood"></dd></div>
+    <div data-judgement="Normal"><dt>NORMAL</dt><dd id="countNormal"></dd></div>
+    <div data-judgement="Miss"><dt>MISS</dt><dd id="countMiss"></dd></div>
+  </dl>
   <canvas id="comparison" role="img" aria-label="基准和我的演奏时间对照"></canvas>
   <ul id="suggestions" class="results-list"></ul>
 </section>
