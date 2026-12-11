@@ -39,23 +39,41 @@ class ReviewAudioTests(unittest.TestCase):
         ]}
         self.assertEqual(practice_score(data), [
             {"id": 2, "start": .75, "notes": [
-                {"start": 0., "end": .25, "pitch": 68, "key": 4, "label": "#4"},
-                {"start": .5, "end": 1., "pitch": 72, "key": 8, "label": "[1]"},
+                {"start": 0., "end": .25, "pitch": 68, "key": 1, "label": "#4", "hold": False},
+                {"start": .5, "end": 1., "pitch": 72, "key": 5, "label": "[1]", "hold": True},
             ]},
-            {"id": 7, "start": 2.75, "notes": [{"start": 0., "end": .5, "pitch": 67, "key": 5, "label": "5"}]},
+            {"id": 7, "start": 2.75, "notes": [
+                {"start": 0., "end": .5, "pitch": 67, "key": 2, "label": "5", "hold": True},
+            ]},
         ])
 
-    def test_practice_high_do_lane_uses_written_octave_before_transposition(self):
+    def test_practice_balances_keys_even_for_repeated_pitches(self):
         from web.review import practice_score
 
-        data = {"duration": 4., "beat_seconds": .5, "rhythm_zero": 0., "notes": [
-            dict(phrase=1, pitch=60, backing_pitch=72, label="1", beat_start=0., beats=1.),
-            dict(phrase=1, pitch=71, backing_pitch=69, label="[b1]", beat_start=1., beats=1.),
-            dict(phrase=1, pitch=48, label="(1)", beat_start=2., beats=1.),
-            dict(phrase=1, pitch=74, label="[2]", beat_start=3., beats=1.),
+        data = {"duration": 16., "beat_seconds": .5, "rhythm_zero": 0., "notes": [
+            dict(phrase=1 if i < 9 else 2, pitch=60, backing_pitch=72, label="1", beat_start=i, beats=1.)
+            for i in range(16)
         ]}
-        notes = practice_score(data)[0]["notes"]
-        self.assertEqual([(n["key"], n["pitch"]) for n in notes], [(1, 72), (8, 69), (1, 48), (2, 74)])
+        phrases = practice_score(data)
+        self.assertEqual(practice_score(data), phrases)
+        keys = [note["key"] for phrase in phrases for note in phrase["notes"]]
+        self.assertEqual(sorted(keys), sorted(list(range(1, 9)) * 2))
+        self.assertTrue(all(a != b for a, b in zip(keys, keys[1:])))
+        self.assertTrue(all(note["pitch"] == 72 for phrase in phrases for note in phrase["notes"]))
+
+    def test_practice_holds_only_phrase_end_or_at_least_three_beats(self):
+        from web.review import practice_score
+
+        data = {"duration": 8., "beat_seconds": .5, "rhythm_zero": 0., "notes": [
+            dict(phrase=phrase, pitch=pitch, label=label, beat_start=start, beats=beats)
+            for phrase, pitch, label, start, beats in [
+                (1, 60, "1", 0., 2.), (1, 62, "2", 2., 3.), (1, 64, "3", 5., .5),
+                (1, 0, "0", 5.5, 2.), (2, 65, "4", 8., .5), (2, 67, "5", 8.5, 1.),
+            ]
+        ]}
+        phrases = practice_score(data)
+        self.assertEqual([[n["hold"] for n in p["notes"]] for p in phrases],
+                         [[False, True, True], [False, True]])
 
     def test_midi_keeps_backing_zero_and_grid(self):
         # 参考拍在 0.2 秒，第一音是该拍之前的弱起。第二音带有少许时间抖动。

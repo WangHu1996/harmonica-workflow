@@ -32,12 +32,22 @@ class WorkflowAssetTests(unittest.TestCase):
         return SimpleNamespace(**base)
 
     def test_cover_and_tracks_are_detected(self):
+        (self.root / workflow.STYLE_PREVIEW).touch()
         score, original, backing, background = _assets(self.args())
         self.assertEqual(score.name, "歌曲.txt")
         self.assertEqual(original.name, "原曲.mp3")
         self.assertEqual(backing.name, "伴奏.mp3")
         # 曲谱扫描件不能顶掉封面，简谱 GIF 不在图片扩展名内。
         self.assertEqual(background.name, "封面.png")
+
+    def test_new_project_defaults_to_the_song_folder(self):
+        (self.root / "封面.png").unlink()
+        (self.root / workflow.STYLE_PREVIEW).touch()
+        args = self.args(out=None, bpm=None)
+        with patch.object(workflow, "_generate") as generate:
+            workflow.run(args)
+        self.assertEqual(generate.call_args.args[-1], self.root.resolve())
+        self.assertIsNone(generate.call_args.args[1][-1])
 
     def test_explicit_background(self):
         *_, background = _assets(self.args(background=Path("吉他谱1.jpg")))

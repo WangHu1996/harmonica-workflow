@@ -28,14 +28,14 @@ def song_name(title, folder):
 
 
 def output_dir(folder, out):
-    """优先用手填路径，其次用已有工程目录。新歌曲默认写入「自动出谱」。"""
+    """优先用手填路径，其次用已有工程目录。新歌曲直接写入歌曲目录。"""
     text = (out or "").strip()
     if text:
         return Path(text).expanduser()
     root = Path(folder).expanduser()
     candidates = (root, root / "自动出谱", root / "out")
     return next((path for name in ("notes.json", "melody.mid") for path in candidates
-                 if (path / name).is_file()), root / "自动出谱")
+                 if (path / name).is_file()), root)
 
 
 def source_dir(doc):

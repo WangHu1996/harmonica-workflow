@@ -16,7 +16,7 @@ from audio.pitch_only import align_recordings
 from exports.midi import project_midi_bytes
 from exports.subtitles import badge_event, make_ass, video
 
-from .project import calibration_state, compact_project, order_project, read_project, source_dir
+from .project import calibration_state, compact_project, order_project, output_dir, read_project, source_dir
 
 
 # 新建自动工程的排版预设，坐标基于 1920×1080。row_gap 是两行中心距。
@@ -34,6 +34,7 @@ VIDEOS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 # 自己吹的录音只当音轨用，不参与“原曲/伴奏”的自动识别。
 BACKGROUND_TAGS = ("封面", "背景", "cover", "background", "壁纸", "wallpaper")
 SCORE_IMAGE_TAGS = ("谱", "tab", "score", "简谱", "吉他", "五线")
+STYLE_PREVIEW = "样式预览.png"
 TAKE_TAGS = ("录音", "口琴", "harmonica", "record", "take", "演奏")
 
 
@@ -67,7 +68,7 @@ def _progress(percent, text=""):
 def register(commands):
     auto = commands.add_parser("auto", help="song folder -> timed compact score and video, offline")
     auto.add_argument("folder", type=Path)
-    auto.add_argument("--out", type=Path, help="default: 自动出谱 inside the song folder")
+    auto.add_argument("--out", type=Path, help="default: existing project directory or the song folder")
     for key in ("score", "original", "backing", "background"):
         auto.add_argument("--" + key, type=Path, help="input path, relative to song folder or absolute")
     auto.add_argument("--no-quantize", action="store_true", help="keep raw audio timing instead of snapping to the beat grid")
@@ -165,7 +166,7 @@ def _audio_assets(files, original=None, backing=None):
 
 
 def _background_asset(files):
-    images = [p for p in files if p.suffix.lower() in IMAGES]
+    images = [p for p in files if p.suffix.lower() in IMAGES and p.name != STYLE_PREVIEW]
     # 曲谱扫描件常和背景图放在一起；优先名字带「封面/背景」的图，并排除文件名含「谱」的谱面扫描。
     named = [p for p in images if any(tag in p.stem.lower() for tag in BACKGROUND_TAGS)]
     rest = [p for p in images if p not in named and not any(tag in p.stem.lower() for tag in SCORE_IMAGE_TAGS)]
@@ -372,7 +373,7 @@ def run(args):
     _progress(5, '已找到素材')
     if args.bpm is not None and (not math.isfinite(args.bpm) or args.bpm <= 0):
         raise ValueError("BPM must be positive.")
-    out = (args.out or args.folder / "自动出谱").resolve()
+    out = (args.out or output_dir(args.folder, "")).resolve()
     out.mkdir(parents=True, exist_ok=True)
     # 生成过程与校时页的保存请求使用同一把工程锁。
     with project_lock(out):

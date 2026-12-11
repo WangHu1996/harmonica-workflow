@@ -46,7 +46,7 @@ run.cmd auto 歌曲目录
   （单独命令）jianpu.render_file       notes.json → 简谱_1.png …
 ```
 
-工程目录（默认 `歌曲目录\自动出谱`）里的文件：
+工程目录（新工程默认直接用歌曲目录）里的文件：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -92,14 +92,14 @@ run.cmd auto 歌曲目录
 .\run.cmd auto "test\可不可以" --reanalyze
 
 # 打开校时页（--no-browser 只打印地址）
-.\run.cmd review "test\可不可以\自动出谱"
+.\run.cmd review "test\可不可以"
 
 # 用已有 notes.json 重出字幕/成片
-.\run.cmd render "test\可不可以\自动出谱\notes.json" --video
+.\run.cmd render "test\可不可以\notes.json" --video
 
 # 导出透明纯谱子通道：PNG 序列 / ProRes 4444 / VP9 预览，任选其一或组合
-.\run.cmd render "local\可不可以\自动出谱\notes.json" --alpha-png
-.\run.cmd render "local\可不可以\自动出谱\notes.json" --alpha --alpha-preview
+.\run.cmd render "local\可不可以\notes.json" --alpha-png
+.\run.cmd render "local\可不可以\notes.json" --alpha --alpha-preview
 
 # 用动态视频做背景（不加 --background-video 时仍按原来的图片逻辑）
 .\run.cmd auto "local\可不可以" --background-video "local\背景.mp4" --fps 60 --size 3840x2160
@@ -108,7 +108,7 @@ run.cmd auto 歌曲目录
 .\run.cmd auto "local\可不可以" --record "可不可以录音 .mp3"
 
 # 导出练习用简谱（每个小节按 4/4 分页，PNG 落在工程目录）
-.\run.cmd jianpu "local\可不可以\自动出谱"
+.\run.cmd jianpu "local\可不可以"
 ```
 
 `auto` 还支持 `--bpm`（覆盖检测到的拍速）和 `--source-shift`（覆盖检测到的移调）。
@@ -119,8 +119,8 @@ Windows 上双击 `run.cmd`，或把歌曲目录拖到 `run.cmd` 上，会打开
 
 如需用浏览器，运行 `.\run.cmd studio [歌曲目录]`。独立窗口和浏览器共用绑定在 `127.0.0.1` 的本地服务，音频、工程和产物都保存在本机。关闭独立窗口会同时停止服务。浏览器模式可点「停止本地工作台」，或在终端按 Ctrl+C。
 
-- **工程**。Windows 上首次选择歌曲时，优先从 `E:\harmonica-resource` 开始。请选择 `ACG` 或 `流行` 下的具体歌曲目录。歌曲目录旁的「打开」会载入工程并打开资源管理器。选择歌曲目录、输出目录或素材后，工程文件列表随即更新，点击「打开」会使用本机默认程序。
-- **入库工程**。直接把音频、`notes.json`、`melody.mid`、`score.ass` 和简谱 PDF 放在同一个歌曲目录里。旧音轨路径失效时，工作台会在歌曲目录里重新匹配原曲和伴奏。「原曲+伴奏」可以供两路共用。仍可打开 `自动出谱` 或 `out` 中的旧工程。新歌从简谱 TXT 生成时默认写入 `自动出谱`。
+- **工程**。Windows 上首次选择歌曲时，优先从 `E:\wanghu\harmonica\harmonica-resource` 开始。请选择 `ACG` 或 `流行` 下的具体歌曲目录。歌曲目录旁的「打开」会载入工程并打开资源管理器。选择歌曲目录、输出目录或素材后，工程文件列表随即更新，点击「打开」会使用本机默认程序。
+- **入库工程**。新工程的 `notes.json`、`melody.mid`、`score.ass`、简谱和视频默认与音频放在同一个歌曲目录里。旧音轨路径失效时，工作台会在歌曲目录里重新匹配原曲和伴奏。「原曲+伴奏」可以供两路共用。已有工程仍可使用 `自动出谱` 或 `out` 中的文件，也可以手动指定输出目录。
 - **生成 MIDI**。工程页标出已有 MIDI。工程与原曲文件名一致时，如果选中了同一系列下另一曲名的 TXT，工程页会提示核对。重新生成前需要确认备份，旧版 MIDI、时间表和字幕会保存在输出目录的 `backups/midi-…/`。整曲校准后会锁定当前输出目录的生成操作。生成后可单独导出 CSV。
 - **校准 MIDI**。生成 MIDI 后可进入。逐句确认，全部乐句确认后可确认整曲，系统会自动更新 `melody.mid`。
 - **乐句练习**。整曲确认后可从顶部导航进入。可选起始和结束乐句，连续练习选定范围。可独立选择试听音色。有伴奏时默认播放，跟练、听基准或回放时可调伴奏音量，也可关闭伴奏。
@@ -204,7 +204,7 @@ vendor/ffmpeg/ffmpeg-9.1-linux-arm64.zip
 .\run.cmd auto "local\可不可以" --export jianpu,alpha   # 只导出指定部分
 .\run.cmd auto "local\可不可以" --record "录音.mp3"     # 录音版视频
 .\run.cmd render "…\notes.json" --alpha-png --fps 60 --size 2560x1440
-.\run.cmd jianpu "…\自动出谱" --pdf
+.\run.cmd jianpu "歌曲目录" --pdf
 .\run.cmd preview "…\notes.json" --style 大字 --fit 模糊铺底
 ```
 - `--fps 24/25/30/50/60`、`--size WxH` 作用于视频、透明通道与 PNG 序列；
@@ -225,8 +225,8 @@ vendor/ffmpeg/ffmpeg-9.1-linux-arm64.zip
 
 ### 键盘乐句练习
 
-- 选好起始和结束乐句与速度，听三拍倒数后按 **S D F G H J K L** 跟着落块练习。八键依次对应简谱 **1 2 3 4 5 6 7 高音 1**，每个键位有固定颜色。短块点按，长块按到白色尾端到线时松键。实际发声音高沿用校准后的 MIDI。
+- 选好起始和结束乐句与速度，听三拍倒数后按 **S D F G H J K L** 跟着落块练习。键位按使用次数分配，连续两音用不同键。同一乐句单独练或连起来练都用同一组键位。短块点按，长块按到白色尾端到线时松键。实际发声音高沿用校准后的 MIDI。
 - 起始与结束相同即可单句练习。连续练习保留原有句间休止，伴奏从首句起点同步播放。每个练习范围的最近一次记录保留在当前页面，可回放、试听基准，对照起止时间、漏按和多按。
 - 按键和长音松键时显示 PERFECT、GOOD、NORMAL 或 MISS，落块轨道同步亮起。练习中显示分数和连击，结算显示起音判定分布、最高连击及最终等级。
-- 一拍及以内只判起音。超过一拍时，起音占 80%，松键占 20%。PERFECT、GOOD、NORMAL 的误差上限，起音依次为 35、80、150 毫秒，松键依次为 90、150、220 毫秒。成绩满分 1,000,000，SSS、SS、S、A、B、C 的分数线依次为满分的 98%、95%、90%、80%、70%、60%，低于 60% 为 D。
+- 每句最后一个音和至少三拍的音需要长按，起音占 80%，松键占 20%。其他音点按，只判起音。PERFECT、GOOD、NORMAL 的误差上限，起音依次为 35、80、150 毫秒，松键依次为 90、150、220 毫秒。成绩满分 1,000,000，SSS、SS、S、A、B、C 的分数线依次为满分的 98%、95%、90%、80%、70%、60%，低于 60% 为 D。
 

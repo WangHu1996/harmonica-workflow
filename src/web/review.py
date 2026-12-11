@@ -163,22 +163,38 @@ def apply_calibration(data, request, previous_notes, grid_changed):
         data["timing_edited"] = True
 
 
+PRACTICE_KEY_COUNT = 8
+PRACTICE_HOLD_BEATS = 3
+
+
 def practice_score(data):
-    """从校准工程的 MIDI 时间表取出练习事件。"""
+    """从 MIDI 时间表生成全曲练习谱，保留每个音的实际音高。"""
     beat = data.get("beat_seconds", .5)
     events = standard_midi(data, 60 / beat, data.get("beat_phase", 0.))["events"]
     phrases = {}
     for note, event in zip(data["notes"], events):
-        degree, _, octave = score_label(note)
+        degree, _, _ = score_label(note)
         if degree != "0" and event["end"] > event["start"]:
-            # L 对应高音 1。用谱面八度分轨，实际试听仍用伴奏调性的 MIDI 音高。
-            key = 8 if degree == "1" and octave > 0 else int(degree)
             phrases.setdefault(note["phrase"], []).append(dict(
-                start=event["start"], end=event["end"], pitch=event["pitch"], key=key, label=note["label"]))
+                start=event["start"], end=event["end"], pitch=event["pitch"], label=note["label"],
+                hold=event["beats"] >= PRACTICE_HOLD_BEATS))
     result = []
+    song_uses = [0] * PRACTICE_KEY_COUNT
+    previous_key = None
+    hand_size = PRACTICE_KEY_COUNT // 2
     for phrase, notes in phrases.items():
         start = notes[0]["start"]
+        notes[-1]["hold"] = True
+        phrase_uses = [0] * PRACTICE_KEY_COUNT
         for note in notes:
+            # 连续两音用不同键，优先补足当前乐句和全曲中使用较少的键，再考虑双手交替。
+            key = min(range(PRACTICE_KEY_COUNT), key=lambda k: (
+                k == previous_key, phrase_uses[k], song_uses[k],
+                previous_key is not None and k // hand_size == previous_key // hand_size))
+            phrase_uses[key] += 1
+            song_uses[key] += 1
+            previous_key = key
+            note["key"] = key + 1
             note["start"] -= start
             note["end"] -= start
         result.append(dict(id=phrase, start=start, notes=notes))
@@ -284,6 +300,7 @@ def build_handler(project, original_override=None, *, studio=False, folder=None)
                         phrases = practice_score(data)
                     program = data.get("midi_program", HARMONICA_SYNTH)
                     return self.send_json(200, dict(phrases=phrases, beat=data.get("beat_seconds", .5),
+                                                  hold_beats=PRACTICE_HOLD_BEATS,
                                                   midi_tones=tones, midi_program=program,
                                                   has_backing=bool(target and target.is_file()),
                                                   backing_level=read_mixer().get("backing", 65),

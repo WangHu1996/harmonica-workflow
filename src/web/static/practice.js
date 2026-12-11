@@ -5,12 +5,10 @@ const canvas = el('fallingNotes');
 const keys = [];
 const tones = new Map(), attempts = new Map();
 const keyLetters = 'SDFGHJKL';
-const keyPitches = [60, 62, 64, 65, 67, 69, 71, 72];
 const keyColors = ['#ff929f', '#ffba75', '#ffe27d', '#b9df77', '#6fdcba', '#7ccfff', '#a7b3ff', '#e8a6f5'];
 const timingGrades = ['Perfect', 'Good', 'Normal'];
 const headWindows = [35, 80, 150];
 const tailWindows = [90, 150, 220];
-const tapBeats = 1;
 const headWeight = 80, tailWeight = 20, extraPenalty = 5;
 const maximumScore = 1_000_000;
 const judgementValues = {Perfect: 1, Good: .75, Normal: .5, Miss: 0};
@@ -125,11 +123,7 @@ function chooseRange(wantedEnd = el('lastPhrase').value) {
     // 各句起点都来自伴奏时间轴。以首句为零后保留后续乐句原有的间隔。
     const notes = range.flatMap(phrase => {
       const offset = phrase.start-start;
-      return phrase.notes.map(note => ({
-        ...note, start:note.start+offset, end:note.end+offset,
-        // 用谱面拍长分类，降速练习时同一个音仍然是点按或长按。
-        hold: note.end-note.start > score.beat*tapBeats + 1e-6
-      }));
+      return phrase.notes.map(note => ({...note, start:note.start+offset, end:note.end+offset}));
     });
     chart = {key:`${id}:${last}`, first:id, last, start, end:duration(notes), notes};
     const hash = new URLSearchParams({phrase:id});
@@ -169,6 +163,9 @@ async function loadScore() {
     score = fresh;
     updateBackingVolume();
     el('songTitle').textContent = score.title;
+    el('timingRules').textContent = `PERFECT / GOOD / NORMAL 的误差上限，起音为 ${headWindows.join(' / ')} ms，收音为 ${tailWindows.join(' / ')} ms。` +
+      `句尾最后一个音和至少 ${score.hold_beats} 拍的音需要长按，起音占 ${headWeight}%，松键占 ${tailWeight}%。其他音点按，只判起音。` +
+      `漏按和多按会中断连击，每次多按扣一个音满分的 ${extraPenalty}%。`;
     el('midiProgram').replaceChildren(...score.midi_tones.map(tone => new Option(tone.label, tone.program)));
     if (score.midi_tones.some(tone => String(tone.program) === program)) el('midiProgram').value = program;
     else if (score.midi_tones.some(tone => tone.program === score.midi_program)) el('midiProgram').value = score.midi_program;
@@ -312,10 +309,10 @@ function press(key, eventTime) {
     feedback(run, 'head', 'Miss', key, '多按');
     renderLiveScore(run.grading);
   }
-  const target = run.notes[hit];
-  const pitch = target?.pitch ?? sameKey?.pitch ?? keyPitches[key-1];
+  const target = run.notes[hit] ?? sameKey ?? run.notes[0];
+  const {pitch, label} = target;
   const voice = startMidiVoice(audio, output, run.tone, run.sample, pitch, audio.currentTime, Infinity, 0, run.speed);
-  const played = {key, pitch, label:target?.label ?? String(key), start:time, end:time, hit, hold:target?.hold};
+  const played = {key, pitch, label, start:time, end:time, hit, hold:hit >= 0 && target.hold};
   run.recorded.push(played);
   run.held.set(key, {played, voice});
   keys[key-1].setAttribute('aria-pressed', 'true');
@@ -479,7 +476,7 @@ function renderResult() {
   }
   if (missed) suggestions.push(`有 ${missed} 个音未命中，可先听基准，或降速再练。`);
   suggestions.push(...issues.sort((a,b) => b[0]-a[0]).slice(0,4).map(issue => issue[1]));
-  if (extra) suggestions.push(`有 ${extra} 次额外按键，留意数字和落块到线的时机。`);
+  if (extra) suggestions.push(`有 ${extra} 次额外按键，留意落块所在轨道和到线时机。`);
   if (!suggestions.length) suggestions.push(target.some(note => note.hold)
     ? '起音和长音松键都在 PERFECT 范围内。' : '起音都在 PERFECT 范围内。');
   el('suggestions').replaceChildren(...suggestions.map(text => {
@@ -490,10 +487,10 @@ function renderResult() {
 
 for (let key = 1; key <= keyLetters.length; key++) {
   const button = document.createElement('button');
-  const letter = keyLetters[key-1], degree = key === 8 ? '1̇' : String(key);
-  button.textContent = `${letter} · ${degree}`;
+  const letter = keyLetters[key-1];
+  button.textContent = letter;
   button.style.setProperty('--key-color', keyColors[key-1]);
-  button.setAttribute('aria-label', `${letter} 键，${key === 8 ? '高音 1' : degree}`);
+  button.setAttribute('aria-label', `${letter} 键`);
   button.disabled = true;
   button.setAttribute('aria-pressed', 'false');
   button.onpointerdown = event => {
@@ -524,8 +521,5 @@ el('begin').onclick = () => start('practice');
 el('reference').onclick = () => start('reference');
 el('replay').onclick = () => start('replay');
 el('stop').onclick = () => stop();
-el('timingRules').textContent = `PERFECT / GOOD / NORMAL 的误差上限，起音为 ${headWindows.join(' / ')} ms，收音为 ${tailWindows.join(' / ')} ms。` +
-  `${tapBeats} 拍及以内只判起音，超过 ${tapBeats} 拍时起音占 ${headWeight}%，松键占 ${tailWeight}%。` +
-  `漏按和多按会中断连击，每次多按扣一个音满分的 ${extraPenalty}%。`;
 new ResizeObserver(() => { draw(); drawComparison(); }).observe(canvas);
 loadScore().then(() => status('选好起始乐句、结束乐句和速度，开始练习。')).catch(error => status(error.message));

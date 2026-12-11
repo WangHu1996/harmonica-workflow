@@ -18,8 +18,15 @@ class ProjectHelpersTest(unittest.TestCase):
 
     def test_output_dir(self):
         self.assertEqual(project.output_dir(r"E:\songs\A", r"E:\out"), Path(r"E:\out"))
-        self.assertEqual(project.output_dir(r"E:\songs\A", ""),
-                         Path(r"E:\songs\A") / "自动出谱")
+        with tempfile.TemporaryDirectory() as tmp:
+            song = Path(tmp)
+            self.assertEqual(project.output_dir(song, ""), song)
+            legacy = song / "自动出谱"
+            legacy.mkdir()
+            (legacy / "notes.json").touch()
+            self.assertEqual(project.output_dir(song, ""), legacy)
+            (song / "notes.json").touch()
+            self.assertEqual(project.output_dir(song, ""), song)
 
     def test_calibrated_roundtrip(self):
         from exports.midi import project_midi_bytes

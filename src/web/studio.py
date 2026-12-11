@@ -32,7 +32,7 @@ PICKERS = {
 EXPORTS = {"sheet", "sheet_png", "video", "record", "alpha"}
 JOBS = EXPORTS | {"midi", "csv", "preview", "export"}
 APP_ROOT = Path(__file__).resolve().parents[2]
-RESOURCE_ROOT = Path(r"E:\harmonica-resource")
+RESOURCE_ROOT = Path(r"E:\wanghu\harmonica\harmonica-resource")
 DEFAULT_SETTINGS = dict(style="默认", font_size=60, size="1920x1080", fps=30, fit="cover",
                         badge=True, channel="png", score_font=DEFAULT_SCORE_FONT)
 
@@ -56,7 +56,7 @@ def detect_project(folder):
     options = {key: "" for key in FIELDS}
     out = project.output_dir(root, "")
     doc = project.notes_path(out)
-    if out == root:
+    if out == root and (doc.is_file() or (out / "melody.mid").is_file()):
         root = project.source_dir(doc)
     options.update(folder=str(root), out=str(out), title=root.name)
     files = sorted(p for p in root.iterdir() if p.is_file())
@@ -129,7 +129,7 @@ def pick_path(kind, value, song_folder):
 
 def artifact_paths(out):
     return sorted(p for p in out.iterdir() if (
-        p.is_file() and (p.name in ("notes.json", "notes.csv", "melody.mid", "score.ass", "样式预览.png")
+        p.is_file() and (p.name in ("notes.json", "notes.csv", "melody.mid", "score.ass", workflow.STYLE_PREVIEW)
                          or p.suffix.lower() in (".mp4", ".mov", ".webm", ".pdf")
                          or p.match("*简谱_*.png"))
         or (p.is_dir() and p.name.endswith("PNG序列")))) if out.is_dir() else []
@@ -239,7 +239,7 @@ class Studio:
         calibrated = ready and project.read_calibrated(out)
         url = f"/session/{self.session}/"
         files = self.files()
-        preview = files.get("out/样式预览.png")
+        preview = files.get(f"out/{workflow.STYLE_PREVIEW}")
         preview_url = f"/studio/preview?project={self.session}&v={preview.stat().st_mtime_ns}" if preview else None
         folder = Path(self.fields["folder"]).expanduser() if self.fields["folder"] else None
         record = self.asset("record")
@@ -388,7 +388,7 @@ class Studio:
                     outputs = render_file(doc, out, title, pdf=task == "sheet", png=task == "sheet_png",
                                           score_font=settings["score_font"])
                 elif task == "preview":
-                    target = out / "样式预览.png"
+                    target = out / workflow.STYLE_PREVIEW
                     preview(ass, target, data["notes"][0]["start"]+intro+.5,
                             picture, background_video, size, fit)
                     outputs = [target]
@@ -447,7 +447,7 @@ def serve(initial="", no_browser=False, *, desktop=False):
                         if query.get("project") != [studio.session]:
                             return self.send_error(404)
                         out = studio.out()
-                        target = out / "样式预览.png" if out else None
+                        target = out / workflow.STYLE_PREVIEW if out else None
                     if target is None or not target.is_file():
                         return self.send_error(404)
                     return self.reply(200, "image/png", target.read_bytes())
